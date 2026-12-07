@@ -85,7 +85,8 @@ class DashService : Service() {
                 song = if (wantsTrack()) nowPlaying() else null
                 track = song?.let { (t, a) -> listOfNotNull(t, a).joinToString(" - ").ifEmpty { null } }
                 // Fresh traffic and ETA on a long ride: quietly re-route from here every few minutes.
-                if (guide != null && routing?.isActive != true && now() - lastRouteAt > TRAFFIC_REFRESH_MS) dest?.let { route(it, quiet = true) }
+                // Only Google routes carry traffic; without a key this would just load the free servers.
+                if (BuildConfig.GOOGLE_PLACES_KEY.isNotBlank() && guide != null && routing?.isActive != true && now() - lastRouteAt > TRAFFIC_REFRESH_MS) dest?.let { route(it, quiet = true) }
                 if (symbolTest == null) show(nav?.let(::guided) ?: idleFrame())
                 delay(1_000)
             }

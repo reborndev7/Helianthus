@@ -111,17 +111,17 @@ class PlaceSearch(
                 http(Request("https://places.googleapis.com/v1/places:searchNearby",
                     mapOf("X-Goog-Api-Key" to googleKey, "Content-Type" to "application/json",
                         "X-Goog-FieldMask" to "places.id,places.displayName,places.formattedAddress,places.location") + androidHeaders,
-                    body.toString()))
+                    body.toString(), PIN_TIMEOUT_MS))
             }.getOrNull()?.takeIf { it.code in 200..299 }?.let { out += runCatching { parseGoogleNearby(it.body) }.getOrDefault(emptyList()) }
             runCatching {
-                http(Request("https://maps.googleapis.com/maps/api/geocode/json?latlng=$lat,$lon&key=$googleKey", androidHeaders))
+                http(Request("https://maps.googleapis.com/maps/api/geocode/json?latlng=$lat,$lon&key=$googleKey", androidHeaders, timeoutMs = PIN_TIMEOUT_MS))
             }.getOrNull()?.takeIf { it.code in 200..299 }?.let { out += runCatching { parseGoogleGeocode(it.body) }.getOrDefault(emptyList()) }
         }
         if (geoapifyKey.isNotBlank()) runCatching {
-            http(Request("https://api.geoapify.com/v1/geocode/reverse?lat=$lat&lon=$lon&format=json&limit=5&apiKey=$geoapifyKey"))
+            http(Request("https://api.geoapify.com/v1/geocode/reverse?lat=$lat&lon=$lon&format=json&limit=5&apiKey=$geoapifyKey", timeoutMs = PIN_TIMEOUT_MS))
         }.getOrNull()?.takeIf { it.code in 200..299 }?.let { out += runCatching { parseGeoapify(it.body) }.getOrDefault(emptyList()) }
         runCatching {
-            http(Request("https://photon.komoot.io/reverse?lat=$lat&lon=$lon&limit=5&lang=en&radius=0.1", mapOf("User-Agent" to "Helianthus-Android")))
+            http(Request("https://photon.komoot.io/reverse?lat=$lat&lon=$lon&limit=5&lang=en&radius=0.3", mapOf("User-Agent" to "Helianthus-Android"), timeoutMs = PIN_TIMEOUT_MS))
         }.getOrNull()?.takeIf { it.code in 200..299 }?.let { out += runCatching { parsePhoton(it.body) }.getOrDefault(emptyList()) }
         return out.distinctBy { it.name.lowercase() }
     }
@@ -161,6 +161,8 @@ class PlaceSearch(
         private const val INDIA_BBOX = "68.1,6.5,97.4,35.7"
         const val COOLDOWN_MS = 5 * 60_000L
         const val TIMEOUT_MS = 2_500
+        /** Naming a dropped pin isn't typed live, so it can wait longer on a slow connection. */
+        const val PIN_TIMEOUT_MS = 6_000
         /** How far from a dropped pin a place may be to be offered as its name. */
         const val NEARBY_M = 80.0
 
