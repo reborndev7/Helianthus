@@ -14,6 +14,9 @@ class PlaceSearchTest {
     private var now = 1_000_000L
     private val calls = mutableListOf<String>()
 
+    private val photonOk = """{"features":[{"properties":{"name":"Nandi Hills Road","city":"Devanahalli","state":"Karnataka"},
+        "geometry":{"coordinates":[77.69,13.25]}}]}"""
+
     private fun search(google: () -> PlaceSearch.Response) = PlaceSearch("g", "a", http = { req ->
         val isGoogle = req.url.contains("googleapis")
         calls += if (isGoogle) "google" else "geoapify"
@@ -43,6 +46,23 @@ class PlaceSearchTest {
         now += PlaceSearch.COOLDOWN_MS + 1
         s.search("c")
         assertEquals("google", calls[3])
+    }
+
+    @Test fun noKeysStillSearchesWithPhoton() {
+        val s = PlaceSearch("", "", http = { calls += it.url; PlaceSearch.Response(200, photonOk) })
+        val p = s.search("nandi").single()
+        assertEquals("Nandi Hills Road", p.name)
+        assertEquals("Devanahalli, Karnataka", p.address)
+        assertEquals(77.69, p.lon!!, 0.0)
+        assertTrue(calls.single().contains("photon.komoot.io"))
+    }
+
+    @Test fun geoapifyDownFallsToPhoton() {
+        val s = PlaceSearch("", "a", http = {
+            calls += it.url
+            if (it.url.contains("geoapify")) PlaceSearch.Response(503, "") else PlaceSearch.Response(200, photonOk)
+        })
+        assertEquals("Nandi Hills Road", s.search("nandi").single().name)
     }
 
     @Test fun missingKeySkipsProvider() {

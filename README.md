@@ -42,10 +42,8 @@ GEOAPIFY_KEY=...        # Free tier, 3,000 calls a day, no card.
 
 ## Build and test
 
-Behind the office proxy, pass it per command (no system settings changed):
-
 ```bash
-export JAVA_HOME=/opt/homebrew/opt/openjdk@17 GRADLE_OPTS="-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=9000 -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=9000" && ./gradlew testDebugUnitTest assembleDebug lintDebug
+./gradlew testDebugUnitTest assembleDebug lintDebug
 ```
 
 Unit tests cover the handshake against a simulated dash, frame diffing, Maps

@@ -18,6 +18,7 @@ import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.BatteryManager
 import android.os.IBinder
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -73,8 +74,8 @@ class DashService : Service() {
         scope.launch {
             while (true) {
                 if (bannerUntil != 0L && now() > bannerUntil) { bannerUntil = 0L; link?.banner("") }
-                track = if (prefs.nowPlaying) nowPlaying() else null
-                if (nav == null && symbolTest == null) show(idleFrame())
+                track = if (wantsTrack()) nowPlaying() else null
+                if (symbolTest == null) show(nav?.let(::guided) ?: idleFrame())
                 delay(1_000)
             }
         }
@@ -82,8 +83,10 @@ class DashService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_RELOAD -> { startLink(); if (nav == null) show(idleFrame()) }
-            ACTION_PAIR -> { startLink(); link?.pairNew() }
+            ACTION_RELOAD -> { startLink(); if (symbolTest == null) show(nav?.let(::guided) ?: idleFrame()) }
+            ACTION_DISCOVER -> { startLink(); link?.discover() }
+            ACTION_CONNECT -> { startLink(); intent.getStringExtra(EXTRA_ADDRESS)?.let { link?.connectTo(it) } }
+            ACTION_FORGET -> { link?.forget(); prefs.bikeName = null }
             ACTION_SYMBOL_TEST -> runSymbolTest()
         }
         return START_STICKY
@@ -102,6 +105,8 @@ class DashService : Service() {
             }
         }
         scope.launch { l.bikeName.collect { Live.bike.value = it } }
+        scope.launch { l.found.collect { Live.found.value = it } }
+        scope.launch { l.problem.collect { p -> Live.problem.value = p; p?.let { Live.log(it) } } }
         l.start()
     }
 
@@ -114,7 +119,7 @@ class DashService : Service() {
     fun onNav(frame: DashFrame?) {
         nav = frame
         Live.navigating.value = frame != null
-        if (symbolTest == null) show(frame ?: idleFrame())
+        if (symbolTest == null) show(frame?.let(::guided) ?: idleFrame())
     }
 
     fun onMessage(sender: String, text: String) {
@@ -132,8 +137,14 @@ class DashService : Service() {
 
     private fun banner(text: String, until: Long) {
         bannerUntil = until
-        link?.banner(text)
+        link?.banner(text, prefs.bannerIcon)
     }
+
+    private fun guided(f: DashFrame) =
+        DashText.guided(f, prefs.guidanceInfo, prefs.showEta, prefs.showRemaining, track, prefs.latinOnly)
+
+    private fun wantsTrack() = prefs.guidanceInfo == DashText.Guidance.MUSIC ||
+        prefs.layout.values.any { it == DashText.Item.MUSIC || it == DashText.Item.RIDER }
 
     // ---- handlebar buttons ----
 
@@ -186,11 +197,13 @@ class DashService : Service() {
         val cal = Calendar.getInstance()
         return DashText.idle(DashText.Idle(
             hour = cal.get(Calendar.HOUR_OF_DAY), minute = cal.get(Calendar.MINUTE),
+            day = cal.get(Calendar.DAY_OF_MONTH), month = cal.get(Calendar.MONTH),
             name = prefs.name,
             sinceLinkMs = if (linkedAt == 0L) Long.MAX_VALUE else now() - linkedAt,
-            tripKm = Live.tripKm.value, track = track,
-            greet = prefs.greet, clock = prefs.clock, nowPlaying = prefs.nowPlaying, emotes = prefs.emotes,
-            latinOnly = prefs.latinOnly,
+            tripKm = Live.tripKm.value, speedKmh = Live.speedKmh.value,
+            batteryPct = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 },
+            track = track, greet = prefs.greet, latinOnly = prefs.latinOnly,
+            layout = prefs.layout, dim = prefs.dim,
         ))
     }
 
@@ -272,7 +285,10 @@ class DashService : Service() {
         const val BANNER_MS = 8_000L
         const val DOUBLE_TAP_MS = 350L
         const val ACTION_RELOAD = "dev.ktmdash.RELOAD"
-        const val ACTION_PAIR = "dev.ktmdash.PAIR"
+        const val ACTION_DISCOVER = "dev.ktmdash.DISCOVER"
+        const val ACTION_CONNECT = "dev.ktmdash.CONNECT"
+        const val ACTION_FORGET = "dev.ktmdash.FORGET"
+        const val EXTRA_ADDRESS = "address"
         const val ACTION_SYMBOL_TEST = "dev.ktmdash.SYMBOL_TEST"
 
         private fun has(ctx: Context, p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED

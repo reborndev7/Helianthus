@@ -1,6 +1,8 @@
 package dev.ktmdash
 
 import android.content.Context
+import dev.ktmdash.ble.BccuProtocol
+import dev.ktmdash.ble.Slot
 import dev.ktmdash.search.Place
 
 /** The settings the screens edit, in private SharedPreferences. */
@@ -19,12 +21,39 @@ class Prefs(ctx: Context) {
     var latinOnly by bool("latinOnly", true)
     var senderOnlyMoving by bool("holdLong", true)
     var greet by bool("greet", true)
-    var clock by bool("clock", true)
-    var nowPlaying by bool("nowPlaying", true)
-    var emotes by bool("emotes", true)
+    var showEta by bool("showEta", true)
+    var showRemaining by bool("showRemaining", true)
     var twoWheeler by bool("twoWheeler", true)
     var leftHandRoundabouts by bool("lhRoundabouts", true)
     var buttonsOn by bool("buttonsOn", true)
+
+    /** The rider's name for their bike, set after the first connection. Null until then. */
+    var bikeName: String?
+        get() = sp.getString("bikeName", null)
+        set(v) = sp.edit().putString("bikeName", v?.trim()?.take(24)?.ifEmpty { null }).apply()
+
+    /** Idle card: what each dash slot shows. */
+    var layout: Map<Slot, DashText.Item>
+        get() = Slot.entries.associateWith { slot ->
+            sp.getString("slot_${slot.name}", null)?.let { runCatching { DashText.Item.valueOf(it) }.getOrNull() }
+                ?: DashText.DEFAULT_LAYOUT.getValue(slot)
+        }
+        set(v) = sp.edit().apply { v.forEach { (k, item) -> putString("slot_${k.name}", item.name) } }.apply()
+
+    /** Slots sent at half visibility (dimmer on the dash). */
+    var dim: Set<Slot>
+        get() = sp.getStringSet("dim", emptySet())!!.mapNotNull { runCatching { Slot.valueOf(it) }.getOrNull() }.toSet()
+        set(v) = sp.edit().putStringSet("dim", v.map { it.name }.toSet()).apply()
+
+    /** During guidance, what the Info slot shows. */
+    var guidanceInfo: DashText.Guidance
+        get() = runCatching { DashText.Guidance.valueOf(sp.getString("guidanceInfo", null)!!) }.getOrDefault(DashText.Guidance.MANEUVER)
+        set(v) = sp.edit().putString("guidanceInfo", v.name).apply()
+
+    var bannerIcon: BccuProtocol.NotificationIcon
+        get() = runCatching { BccuProtocol.NotificationIcon.valueOf(sp.getString("bannerIcon", null)!!) }
+            .getOrDefault(BccuProtocol.NotificationIcon.INFORMATION)
+        set(v) = sp.edit().putString("bannerIcon", v.name).apply()
 
     var allowed: Set<String>
         get() = sp.getStringSet("allowed", DEFAULT_ALLOWED) ?: DEFAULT_ALLOWED

@@ -37,6 +37,20 @@ class DashLink(private val context: Context) {
     private val _bikeName = MutableStateFlow<String?>(null)
     val bikeName: StateFlow<String?> = _bikeName
 
+    /** A Bluetooth device the rider can pick on the pairing screen. */
+    data class Found(val name: String, val address: String, val bonded: Boolean, val likely: Boolean)
+
+    private val _found = MutableStateFlow<List<Found>>(emptyList())
+    /** Devices from the last discovery: paired ones and nearby ones, likely bikes first. */
+    val found: StateFlow<List<Found>> = _found
+
+    private val _problem = MutableStateFlow<String?>(null)
+    /** Why the last pick failed, in words for the rider. Cleared on the next pick. */
+    val problem: StateFlow<String?> = _problem
+
+    /** Address of the bike this phone has linked with, if any. */
+    val knownAddress: String? get() = keys.lastAddress()
+
     /** Handlebar buttons currently held, delivered on every change. */
     var onButtons: (Set<BccuProtocol.HandlebarButton>) -> Unit = {}
 
@@ -53,41 +67,63 @@ class DashLink(private val context: Context) {
 
     // ---- lifecycle ----
 
-    /** Connect to the bike we paired before, or scan for one named KTM…/HQV… if there is none. */
+    /** Reconnect to the bike linked before. With none, wait for the rider to pick one. */
     fun start() {
         stopped = false
-        val known = keys.lastAddress()
-        if (known != null) connect(adapter.getRemoteDevice(known)) else scan()
+        val known = keys.lastAddress() ?: return
+        if (gatt == null) connect(adapter.getRemoteDevice(known))
     }
 
     fun stop() {
         stopped = true
         main.removeCallbacksAndMessages(null)
-        runCatching { adapter.bluetoothLeScanner?.stopScan(scanCallback) }
-        gatt?.close(); gatt = null
+        stopScan()
+        gatt?.disconnect(); gatt?.close(); gatt = null
         queue.clear(); busy = false
         _state.value = State.IDLE
     }
 
-    /** Forget the stored bike and its keys, then scan again (screen 5, "Scan for bike"). */
-    fun pairNew() {
-        keys.clear()
+    /**
+     * List bikes to pick from: devices already paired in Android, plus anything nearby with a
+     * name. Any of them may be a compatible dash; the handshake is the real test. Names of
+     * KTM-group dashes, or a device advertising the dash service, sort first.
+     */
+    fun discover() {
         stop(); stopped = false
-        scan()
-    }
-
-    private fun scan() {
+        _problem.value = null
+        _found.value = adapter.bondedDevices.orEmpty().mapNotNull { d ->
+            d.name?.let { Found(it, d.address, bonded = true, likely = BIKE_NAME.containsMatchIn(it)) }
+        }.sortedByDescending { it.likely }
         _state.value = State.SCANNING
         adapter.bluetoothLeScanner?.startScan(scanCallback)
-        main.postDelayed({ if (_state.value == State.SCANNING) { adapter.bluetoothLeScanner?.stopScan(scanCallback); retryLater() } }, SCAN_WINDOW_MS)
+        main.postDelayed({ if (_state.value == State.SCANNING) { stopScan(); _state.value = State.IDLE } }, SCAN_WINDOW_MS)
     }
+
+    /** Link to the device the rider picked. A new bike starts a fresh pairing. */
+    fun connectTo(address: String) {
+        stop(); stopped = false
+        _problem.value = null
+        if (address != keys.lastAddress()) keys.forget(address)
+        connect(adapter.getRemoteDevice(address))
+    }
+
+    /** Forget the linked bike and its keys (pairing screen). */
+    fun forget() {
+        keys.clear()
+        stop()
+        _bikeName.value = null
+    }
+
+    private fun stopScan() = runCatching { adapter.bluetoothLeScanner?.stopScan(scanCallback) }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val name = result.device.name ?: return
-            if (!BIKE_NAME.matches(name)) return
-            adapter.bluetoothLeScanner?.stopScan(this)
-            connect(result.device)
+            val name = result.device.name ?: result.scanRecord?.deviceName ?: return
+            val advertisesDash = result.scanRecord?.serviceUuids?.any { it.uuid == BccuProtocol.MAIN_SERVICE } == true
+            val list = _found.value
+            if (list.any { it.address == result.device.address }) return
+            _found.value = (list + Found(name, result.device.address, bonded = false,
+                likely = advertisesDash || BIKE_NAME.containsMatchIn(name))).sortedByDescending { it.likely }
         }
     }
 
@@ -102,7 +138,10 @@ class DashLink(private val context: Context) {
 
     private fun retryLater() {
         if (stopped) return
-        main.postDelayed({ if (!stopped) start() }, reconnectDelayMs)
+        // Retry the device last tried (a fresh pick, or the linked bike).
+        main.postDelayed({
+            if (!stopped && gatt == null) (address ?: keys.lastAddress())?.let { connect(adapter.getRemoteDevice(it)) }
+        }, reconnectDelayMs)
         reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(RECONNECT_MAX_MS)
     }
 
@@ -129,7 +168,7 @@ class DashLink(private val context: Context) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 _state.value = State.HANDSHAKE
                 g.discoverServices()
-                main.postDelayed(::handshakeStalled, HANDSHAKE_TIMEOUT_MS)
+                main.postDelayed(stallCheck, HANDSHAKE_TIMEOUT_MS)
             } else {
                 g.close(); if (gatt === g) gatt = null
                 queue.clear(); busy = false
@@ -140,7 +179,13 @@ class DashLink(private val context: Context) {
         }.let {}
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) = main.post {
-            if (g.getService(BccuProtocol.MAIN_SERVICE) == null) { g.disconnect(); return@post }
+            if (g.getService(BccuProtocol.MAIN_SERVICE) == null) {
+                // Not a compatible dash: say so, and don't keep retrying it.
+                _problem.value = "${g.device.name ?: "That device"} isn't a compatible dash"
+                if (keys.lastAddress() == g.device.address) keys.clear()
+                stopped = true
+                g.disconnect(); return@post
+            }
             g.requestMtu(517)
         }.let {}
 
@@ -178,7 +223,7 @@ class DashLink(private val context: Context) {
     }
 
     private fun onAuthenticated(s: BccuSession) {
-        main.removeCallbacks(::handshakeStalled)
+        main.removeCallbacks(stallCheck)
         reconnectDelayMs = RECONNECT_MIN_MS
         address?.let { a -> s.newPool?.let { keys.save(a, it) }; keys.rememberAddress(a) }
         subscribe(BccuProtocol.RCM_SERVICE, BccuProtocol.RCM_REMOTE_CONTROL, indicate = true)
@@ -187,6 +232,8 @@ class DashLink(private val context: Context) {
             ?.let { write(BccuProtocol.NAVIGATION_STATE, it) }
         _state.value = State.CONNECTED
     }
+
+    private val stallCheck = Runnable { handshakeStalled() }
 
     /** A stored pool that never reaches key select means the dash forgot us: pair from scratch. */
     private fun handshakeStalled() {
@@ -247,7 +294,8 @@ class DashLink(private val context: Context) {
         services.firstNotNullOfOrNull { it.getCharacteristic(uuid) }
 
     companion object {
-        private val BIKE_NAME = Regex("^(KTM|HQV|GG).*")
+        /** Dash names seen on KTM-group bikes (KTM, Husqvarna, GASGAS); a hint for sorting only. */
+        private val BIKE_NAME = Regex("^(KTM|HQV|HUSQ|GASGAS|GG)", RegexOption.IGNORE_CASE)
         private const val SCAN_WINDOW_MS = 20_000L
         private const val HANDSHAKE_TIMEOUT_MS = 15_000L
         private const val RECONNECT_MIN_MS = 2_000L

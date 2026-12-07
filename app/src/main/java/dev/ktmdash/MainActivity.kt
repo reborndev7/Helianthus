@@ -34,6 +34,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +75,7 @@ import dev.ktmdash.ui.liquidPress
 import dev.ktmdash.ui.rememberBackdrop
 import dev.ktmdash.ui.screens.HandlebarScreen
 import dev.ktmdash.ui.screens.HomeScreen
+import dev.ktmdash.ui.screens.LayoutScreen
 import dev.ktmdash.ui.screens.LicencesScreen
 import dev.ktmdash.ui.screens.MessagesScreen
 import dev.ktmdash.ui.screens.NavigateScreen
@@ -91,6 +95,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(C.Bg.toArgb()), SystemBarStyle.dark(Color.Transparent.toArgb()))
         super.onCreate(savedInstanceState)
+        Live.bikeLabel.value = Prefs(this).bikeName
         // Bluetooth to reach the dash, location for speed and trip, notifications for the service notice.
         askPermissions.launch(arrayOf(
             Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN,
@@ -106,7 +111,7 @@ enum class Tab(val title: String, val label: String) {
 }
 
 /** Sub-screens opened from a tab; Back returns to the tab. */
-enum class Sub(val title: String) { Pairing("Bike & pairing"), Licences("Open-source licences") }
+enum class Sub(val title: String) { Pairing("Bike & pairing"), Layout("Dash layout"), Licences("Open-source licences") }
 
 @Composable
 fun App() {
@@ -117,6 +122,7 @@ fun App() {
     val petals = rememberBackdrop()
     val scene = rememberBackdrop()
     val reduced = LocalReducedMotion.current
+    LaunchedEffect(Unit) { Live.update.value = withContext(Dispatchers.IO) { Updater.check() } }
 
     Box(Modifier.fillMaxSize().background(C.Bg)) {
         Box(Modifier.fillMaxSize().backdropSource(scene)) {
@@ -132,6 +138,7 @@ fun App() {
                     val open: (Sub) -> Unit = { sub = it }
                     when (s) {
                         Sub.Pairing -> PairingScreen(petals)
+                        Sub.Layout -> LayoutScreen(petals)
                         Sub.Licences -> LicencesScreen(petals)
                         null -> when (t) {
                             Tab.Home -> HomeScreen(petals, go, open)
@@ -158,7 +165,8 @@ private fun Header(title: String, petals: Backdrop, onBike: () -> Unit) {
         Text(title, style = T.Title, modifier = Modifier.padding(start = 10.dp).weight(1f), maxLines = 1)
         Glass(petals, Modifier.liquidPress(onClick = onBike), corner = 22.dp) {
             Box(Modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                Text("Duke 250", style = T.Body.copy(fontSize = 13.sp))
+                val bike by Live.bikeLabel.collectAsState()
+                Text(bike ?: "Add bike", style = T.Body.copy(fontSize = 13.sp, color = if (bike == null) C.OrangeText else C.Text), maxLines = 1)
             }
         }
     }

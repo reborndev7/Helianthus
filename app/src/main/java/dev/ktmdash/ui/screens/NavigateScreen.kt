@@ -51,13 +51,22 @@ fun NavigateScreen(petals: Backdrop) {
     var lhRoundabouts by remember { mutableStateOf(prefs.leftHandRoundabouts) }
     var failed by remember { mutableStateOf(false) }
     val isLink = query.trim().startsWith("http")
-    val noKeys = BuildConfig.GOOGLE_PLACES_KEY.isBlank() && BuildConfig.GEOAPIFY_KEY.isBlank()
+    // Bias results to where the rider is; last known fix is enough and costs no battery.
+    val here = remember {
+        if (ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) null
+        else runCatching {
+            ctx.getSystemService(android.location.LocationManager::class.java).let { lm ->
+                lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
+                    ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
+            }
+        }.getOrNull()
+    }
 
     // Search 300 ms after the last keystroke; picking a result fills the field without searching.
     LaunchedEffect(query) {
         if (query.isBlank() || isLink || query == picked?.name) { results = emptyList(); return@LaunchedEffect }
         delay(300)
-        results = withContext(Dispatchers.IO) { search.search(query) }
+        results = withContext(Dispatchers.IO) { search.search(query, here?.latitude, here?.longitude) }
     }
 
     fun start() {
@@ -84,9 +93,6 @@ fun NavigateScreen(petals: Backdrop) {
                             onClick = { picked = r; query = r.name; results = emptyList() })
                     }
                 }
-            } else if (noKeys && query.isNotBlank() && !isLink) {
-                Spacer(Modifier.height(8.dp))
-                Text("Search isn't set up on this build. Paste a Google Maps link instead.", style = T.Sub)
             }
         }
 

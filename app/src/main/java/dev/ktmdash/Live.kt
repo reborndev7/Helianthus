@@ -11,6 +11,11 @@ import java.util.Locale
 object Live {
     val link = MutableStateFlow(DashLink.State.IDLE)
     val bike = MutableStateFlow<String?>(null)
+    val found = MutableStateFlow<List<DashLink.Found>>(emptyList())
+    val problem = MutableStateFlow<String?>(null)
+    /** The rider's name for the linked bike; null until they name it. */
+    val bikeLabel = MutableStateFlow<String?>(null)
+    val update = MutableStateFlow<Updater.Update?>(null)
     /** Exactly what the dash centre panel shows now. */
     val frame = MutableStateFlow(DashFrame())
     val navigating = MutableStateFlow(false)

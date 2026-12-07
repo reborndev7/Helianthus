@@ -91,6 +91,8 @@ class BccuSessionTest {
         val b = a.copy(distance = "350 m")
         assertEquals(listOf(BccuProtocol.TURN_DISTANCE), b.writesSince(a).map { it.first })
         assertTrue(a.writesSince(a).isEmpty())
+        // Dimming a slot resends just that slot.
+        assertEquals(listOf(BccuProtocol.ETA), a.copy(dim = setOf(Slot.ETA)).writesSince(a).map { it.first })
     }
 
     @Test fun slotTextIsCutToProtocolLimits() {

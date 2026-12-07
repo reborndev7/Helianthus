@@ -57,6 +57,14 @@ import dev.ktmdash.Tab
 import dev.ktmdash.ble.BccuProtocol.TurnIcon
 import dev.ktmdash.ble.DashFrame
 import dev.ktmdash.ble.DashLink
+import dev.ktmdash.ble.Slot
+import dev.ktmdash.BuildConfig
+import dev.ktmdash.Updater
+import androidx.compose.ui.draw.alpha
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import dev.ktmdash.ui.Backdrop
 import dev.ktmdash.ui.C
 import dev.ktmdash.ui.Check
@@ -134,6 +142,9 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
             }
         }
 
+        val update by Live.update.collectAsState()
+        update?.let { UpdateCard(petals, it) }
+
         OrangeButton("Where to?", leading = { Ico(Icons.Search, C.OnOrange, 22.dp) }) { go(Tab.Navigate) }
 
         if (!listening || !bluetooth) GlassColumn(petals) {
@@ -158,6 +169,21 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
     }
 }
 
+/** A newer build is on the release page: what changed, and a download button. */
+@Composable
+fun UpdateCard(petals: Backdrop, u: Updater.Update) {
+    val ctx = LocalContext.current
+    Glass(petals, Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Update ready, build ${u.versionCode - 200}", style = T.Body.copy(fontWeight = FontWeight.SemiBold))
+            if (u.notes.isNotEmpty()) Text(u.notes, style = T.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = C.Muted, lineHeight = 19.sp))
+            OrangeButton("Download and install") {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u.apk)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+}
+
 fun appSettings(ctx: android.content.Context) =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", ctx.packageName, null))
 
@@ -170,16 +196,17 @@ fun DashPreview(f: DashFrame) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         val saira = T.Body.copy(fontFamily = Saira)
+        fun a(slot: Slot) = if (slot in f.dim) .5f else 1f
         Row(verticalAlignment = Alignment.Bottom) {
             Text(f.distance.ifEmpty { " " }, style = saira.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp),
-                modifier = Modifier.weight(1f))
-            if (f.remaining.isNotEmpty()) Text(if (f.icon == null) "Trip ${f.remaining}" else f.remaining, style = saira.copy(fontSize = 13.sp, color = C.Icon))
+                modifier = Modifier.weight(1f).alpha(a(Slot.DISTANCE)))
+            if (f.info.isNotEmpty()) Text(f.info, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.alpha(a(Slot.INFO)))
         }
-        f.icon?.let { Text(maneuverName(it), style = saira.copy(fontSize = 13.sp, color = C.Icon)) }
-        if (f.road.isNotEmpty()) Text(f.road, style = saira.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = C.OrangeText), maxLines = 1)
+        if (f.road.isNotEmpty()) Text(f.road, style = saira.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = C.OrangeText),
+            maxLines = 1, modifier = Modifier.alpha(a(Slot.ROAD)))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (f.info.isNotEmpty()) Text(f.info, style = saira.copy(fontSize = 13.sp, color = C.Icon))
-            if (f.eta.isNotEmpty()) Text("ETA ${f.eta}", style = saira.copy(fontSize = 13.sp, color = C.Icon))
+            if (f.eta.isNotEmpty()) Text(if (f.icon != null) "ETA ${f.eta}" else f.eta, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.alpha(a(Slot.ETA)))
+            if (f.remaining.isNotEmpty()) Text(f.remaining, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.alpha(a(Slot.REMAINING)))
         }
     }
 }
@@ -190,12 +217,6 @@ private fun Modifier.dashedBorder() = drawWithContent {
     drawRoundRect(C.Orange, topLeft = Offset(w / 2, w / 2), size = Size(size.width - w, size.height - w),
         cornerRadius = CornerRadius(12.dp.toPx()),
         style = Stroke(w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))))
-}
-
-fun maneuverName(i: TurnIcon) = when {
-    i.name.startsWith("RAB_SECT_") -> "Roundabout, exit ${i.name.removePrefix("RAB_SECT_").substringBefore('_')}"
-    else -> i.name.lowercase().replace('_', ' ').replace("quite ", "").replace("light ", "slight ").replace("heavy ", "sharp ")
-        .replaceFirstChar { it.uppercase() }
 }
 
 // ---------------------------------------------------------------- Messages
@@ -344,58 +365,100 @@ private fun TableRow(key: String, tap: String, dbl: String, header: Boolean = fa
 @Composable
 fun PairingScreen(petals: Backdrop) {
     val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
     val link by Live.link.collectAsState()
-    val bike by Live.bike.collectAsState()
+    val btName by Live.bike.collectAsState()
+    val label by Live.bikeLabel.collectAsState()
+    val found by Live.found.collectAsState()
+    val problem by Live.problem.collectAsState()
+    var naming by remember(btName) { mutableStateOf(btName.orEmpty()) }
+    val linked = link == DashLink.State.CONNECTED
     val steps = listOf(
         "On the dash" to "Ignition on, then Settings > Connectivity > Bluetooth > Phone pairing > New Pairing",
-        "Scan here" to "Pick your bike, usually named KTM followed by digits",
+        "Scan here" to "Pick your bike from the list. KTM-group dashes are listed first",
         "Confirm on both" to "Accept the Android prompt, then confirm on the dash",
     )
+    fun needBluetooth(action: () -> Unit) = if (DashService.hasBluetooth(ctx)) action() else ctx.startActivity(appSettings(ctx))
 
     ScreenColumn {
         Glass(petals, Modifier.fillMaxWidth()) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Duke 250 - 2025", style = T.Heading)
-                    Text(if (bike != null) "$bike - keys stored on phone" else "No bike yet", style = T.Sub)
+                    Text(label ?: "No bike yet", style = T.Heading)
+                    Text(when {
+                        btName != null && linked -> "$btName, keys stored on phone"
+                        btName != null -> btName!!
+                        else -> "Pair once; it reconnects by itself after that"
+                    }, style = T.Sub)
                 }
-                Text(if (link == DashLink.State.CONNECTED) "Linked" else linkLabel(link), style = T.Body.copy(fontSize = 13.sp, color = C.Soft))
+                Text(if (linked) "Linked" else linkLabel(link), style = T.Body.copy(fontSize = 13.sp, color = C.Soft))
             }
         }
 
-        Column {
-            SectionLabel("Pair a bike")
-            GlassColumn(petals) {
-                steps.forEachIndexed { i, (title, body) ->
-                    Box {
-                        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                            Text("${i + 1}", style = T.Body.copy(fontFamily = Saira, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = C.OrangeText),
-                                modifier = Modifier.width(32.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(title, style = T.Body)
-                                Text(body, style = T.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = C.Muted, lineHeight = 19.sp))
+        // Linked for the first time: let the rider name the bike.
+        if (linked && label == null) Glass(petals, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Linked. What should we call this bike?", style = T.Body.copy(fontWeight = FontWeight.SemiBold))
+                GlassField(petals, naming, "Duke 250, Svartpilen 401...") { naming = it.take(24) }
+                OrangeButton("Save name", enabled = naming.isNotBlank()) { prefs.bikeName = naming; Live.bikeLabel.value = prefs.bikeName }
+            }
+        }
+
+        if (!linked) {
+            Column {
+                SectionLabel("Pair a bike")
+                GlassColumn(petals) {
+                    steps.forEachIndexed { i, (title, body) ->
+                        Box {
+                            Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                                Text("${i + 1}", style = T.Body.copy(fontFamily = Saira, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = C.OrangeText),
+                                    modifier = Modifier.width(32.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(title, style = T.Body)
+                                    Text(body, style = T.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = C.Muted, lineHeight = 19.sp))
+                                }
                             }
+                            if (i < steps.size - 1) Hairline(Modifier.align(Alignment.BottomCenter))
                         }
-                        if (i < steps.size - 1) Hairline(Modifier.align(Alignment.BottomCenter))
+                    }
+                }
+            }
+
+            OrangeButton(if (link == DashLink.State.SCANNING) "Searching..." else "Scan for bike", enabled = link != DashLink.State.SCANNING) {
+                needBluetooth { DashService.start(ctx, DashService.ACTION_DISCOVER) }
+            }
+            problem?.let { Text(it, style = T.Sub.copy(color = C.OrangeText)) }
+
+            if (found.isNotEmpty()) Column {
+                SectionLabel("Choose your bike")
+                GlassColumn(petals) {
+                    found.forEachIndexed { i, d ->
+                        GlassRow(d.name, if (d.bonded) "Paired in Android" else "Nearby", last = i == found.size - 1, minHeight = 56.dp,
+                            leading = { Ico(Icons.Buttons, if (d.likely) C.OrangeText else C.Muted) },
+                            onClick = {
+                                needBluetooth {
+                                    ctx.startForegroundService(Intent(ctx, DashService::class.java)
+                                        .setAction(DashService.ACTION_CONNECT).putExtra(DashService.EXTRA_ADDRESS, d.address))
+                                }
+                            }) {
+                            if (d.likely) Text("Likely", style = T.Sub.copy(color = C.OrangeText))
+                        }
                     }
                 }
             }
         }
 
-        OrangeButton("Scan for bike") {
-            if (DashService.hasBluetooth(ctx)) DashService.start(ctx, DashService.ACTION_PAIR)
-            else ctx.startActivity(appSettings(ctx))
-        }
-
         GlassColumn(petals) {
             GlassRow("Dash symbol test", "Send every arrow and slot to check layout", minHeight = 60.dp,
                 onClick = { DashService.start(ctx, DashService.ACTION_SYMBOL_TEST) }) { Chevron() }
-            GlassRow("Connection log", "Export for debugging", last = true, minHeight = 60.dp, onClick = {
+            GlassRow("Connection log", "Export for debugging", last = label == null && btName == null, minHeight = 60.dp, onClick = {
                 ctx.startActivity(Intent.createChooser(
                     Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, Live.logText().ifEmpty { "No log yet." }),
                     "Connection log",
                 ))
             }) { Chevron() }
+            if (label != null || btName != null) GlassRow("Forget this bike", "Unlink and delete its keys from this phone", last = true, minHeight = 60.dp,
+                onClick = { DashService.start(ctx, DashService.ACTION_FORGET); Live.bikeLabel.value = null }) { Chevron() }
         }
     }
 }
@@ -406,40 +469,34 @@ fun PairingScreen(petals: Backdrop) {
 fun SettingsScreen(petals: Backdrop, open: (Sub) -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
+    val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(prefs.name) }
-    var greet by remember { mutableStateOf(prefs.greet) }
-    var clock by remember { mutableStateOf(prefs.clock) }
-    var playing by remember { mutableStateOf(prefs.nowPlaying) }
-    var emotes by remember { mutableStateOf(prefs.emotes) }
+    val update by Live.update.collectAsState()
+    var checking by remember { mutableStateOf(false) }
+    var checked by remember { mutableStateOf(false) }
 
     ScreenColumn(18) {
         Column {
             SectionLabel("Your name on the dash")
             GlassField(petals, name, "Rider") { name = it.take(16); prefs.name = name }
         }
-        Column {
-            SectionLabel("Idle screen, when no route is running")
-            GlassColumn(petals) {
-                CheckRow("Greeting on connect", "\"${DashText.greeting(19, name)}\" for 5 s", greet) { greet = it; prefs.greet = it }
-                CheckRow("Clock and trip", "Trip distance from phone GPS", clock) { clock = it; prefs.clock = it }
-                CheckRow("Now playing", "Track and artist", playing) { playing = it; prefs.nowPlaying = it }
-                CheckRow("Emotes", "(^_^) normally, \\m/ after 100 km", emotes, last = true) { emotes = it; prefs.emotes = it }
-            }
-        }
         GlassColumn(petals) {
+            GlassRow("Dash layout", "What each slot shows, idle and while navigating", minHeight = 58.dp, onClick = { open(Sub.Layout) }) { Chevron() }
             GlassRow("Bike and pairing", minHeight = 54.dp, onClick = { open(Sub.Pairing) }) { Chevron() }
             GlassRow("Open-source licences", minHeight = 54.dp, last = true, onClick = { open(Sub.Licences) }) { Chevron() }
         }
-    }
-}
-
-@Composable
-fun GlassField(petals: Backdrop, value: String, placeholder: String, onChange: (String) -> Unit) {
-    Glass(petals, Modifier.fillMaxWidth().border(1.dp, C.Field, RoundedCornerShape(14.dp)), corner = 14.dp) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
-            if (value.isEmpty()) Text(placeholder, style = T.Body.copy(fontSize = 16.sp, color = C.Faint))
-            BasicTextField(value, onChange, singleLine = true, textStyle = T.Body.copy(fontSize = 16.sp),
-                cursorBrush = SolidColor(C.Orange), modifier = Modifier.fillMaxWidth())
+        update?.let { UpdateCard(petals, it) } ?: GlassColumn(petals) {
+            GlassRow("Version ${BuildConfig.VERSION_NAME}", when {
+                checking -> "Checking..."
+                checked -> "You have the latest build"
+                else -> "Updates come from the GitHub release"
+            }, last = true, minHeight = 58.dp, onClick = {
+                checking = true
+                scope.launch {
+                    Live.update.value = withContext(Dispatchers.IO) { Updater.check() }
+                    checking = false; checked = true
+                }
+            }) { Text("Check", style = T.Body.copy(color = C.OrangeText)) }
         }
     }
 }
@@ -463,6 +520,17 @@ fun LicencesScreen(petals: Backdrop) {
                     Text(text, style = T.Body.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal, color = C.Muted, lineHeight = 17.sp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun GlassField(petals: Backdrop, value: String, placeholder: String, onChange: (String) -> Unit) {
+    Glass(petals, Modifier.fillMaxWidth().border(1.dp, C.Field, RoundedCornerShape(14.dp)), corner = 14.dp) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) Text(placeholder, style = T.Body.copy(fontSize = 16.sp, color = C.Faint))
+            BasicTextField(value, onChange, singleLine = true, textStyle = T.Body.copy(fontSize = 16.sp),
+                cursorBrush = SolidColor(C.Orange), modifier = Modifier.fillMaxWidth())
         }
     }
 }

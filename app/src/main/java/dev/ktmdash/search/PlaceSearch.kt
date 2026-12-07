@@ -16,8 +16,9 @@ data class Place(
 )
 
 /**
- * Destination autocomplete for India. Google Places first, Geoapify when Google is out of
- * quota, erroring or slow. The rider never sees which one answered.
+ * Destination autocomplete for India. Google Places first, then Geoapify, then Photon
+ * (OpenStreetMap, no key) so search always works. Each is skipped when out of quota,
+ * erroring or slow. The rider never sees which one answered.
  *
  * A provider that hits its quota (429, or 403 for billing) sits out until local midnight,
  * when free allowances reset; one that errors or times out sits out [COOLDOWN_MS].
@@ -45,6 +46,7 @@ class PlaceSearch(
         val providers = listOfNotNull(
             if (googleKey.isNotBlank()) GOOGLE to { google(query, nearLat, nearLon) } else null,
             if (geoapifyKey.isNotBlank()) GEOAPIFY to { geoapify(query, nearLat, nearLon) } else null,
+            PHOTON to { photon(query, nearLat, nearLon) },
         )
         for ((name, call) in providers) {
             if (clock() < (benchedUntil[name] ?: 0L)) continue
@@ -53,7 +55,7 @@ class PlaceSearch(
                 res == null || res.code >= 500 -> benchedUntil[name] = clock() + COOLDOWN_MS
                 res.code == 429 || res.code == 403 -> benchedUntil[name] = nextMidnight()
                 res.code in 200..299 -> return runCatching {
-                    if (name == GOOGLE) parseGoogle(res.body) else parseGeoapify(res.body)
+                    when (name) { GOOGLE -> parseGoogle(res.body); GEOAPIFY -> parseGeoapify(res.body); else -> parsePhoton(res.body) }
                 }.getOrElse { benchedUntil[name] = clock() + COOLDOWN_MS; null } ?: continue
                 else -> benchedUntil[name] = clock() + COOLDOWN_MS
             }
@@ -84,6 +86,15 @@ class PlaceSearch(
         ))
     }
 
+    // Photon is a free community server: fair use only, so it is the last resort.
+    private fun photon(q: String, lat: Double?, lon: Double?): Response {
+        val bias = if (lat != null && lon != null) "&lat=$lat&lon=$lon" else ""
+        return http(Request(
+            "https://photon.komoot.io/api/?q=${URLEncoder.encode(q, "UTF-8")}&limit=8&lang=en&bbox=$INDIA_BBOX$bias",
+            mapOf("User-Agent" to "Helianthus-Android"),
+        ))
+    }
+
     /**
      * Sent with Google calls so a key restricted to this Android app is accepted.
      * Set by the app at start: package name and signing certificate SHA-1.
@@ -98,6 +109,8 @@ class PlaceSearch(
     companion object {
         const val GOOGLE = "google"
         const val GEOAPIFY = "geoapify"
+        const val PHOTON = "photon"
+        private const val INDIA_BBOX = "68.1,6.5,97.4,35.7"
         const val COOLDOWN_MS = 5 * 60_000L
         const val TIMEOUT_MS = 2_500
 
@@ -111,6 +124,20 @@ class PlaceSearch(
                     address = fmt?.optJSONObject("secondaryText")?.optString("text").orEmpty(),
                     googleId = p.getString("placeId"),
                 )
+            }
+        }
+
+        internal fun parsePhoton(json: String): List<Place> {
+            val arr = JSONObject(json).optJSONArray("features") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val f = arr.getJSONObject(i)
+                val p = f.getJSONObject("properties")
+                val c = f.getJSONObject("geometry").getJSONArray("coordinates")
+                val name = p.optString("name").ifEmpty { listOf(p.optString("housenumber"), p.optString("street")).filter(String::isNotEmpty).joinToString(" ") }
+                if (name.isEmpty()) return@mapNotNull null
+                val area = listOf("street", "district", "city", "state").map { p.optString(it) }
+                    .filter { it.isNotEmpty() && it != name }.distinct().joinToString(", ")
+                Place(name, area, lat = c.getDouble(1), lon = c.getDouble(0))
             }
         }
 

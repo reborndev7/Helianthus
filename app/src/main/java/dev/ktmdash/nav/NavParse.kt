@@ -124,6 +124,17 @@ object NavParse {
         }
     }
 
+    /** Short words for a turn, for the Info slot (16 characters) and the phone preview. */
+    fun label(i: TurnIcon): String = when {
+        i.name.startsWith("RAB_SECT_") -> "Exit ${i.name.removePrefix("RAB_SECT_").substringBefore('_')}"
+        i == TurnIcon.QUITE_LEFT -> "Turn left"
+        i == TurnIcon.QUITE_RIGHT -> "Turn right"
+        i == TurnIcon.END -> "Arrive"
+        i == TurnIcon.GO_STRAIGHT -> "Straight on"
+        else -> i.name.lowercase().replace('_', ' ').replace("light ", "slight ").replace("heavy ", "sharp ")
+            .replace("uturn", "U-turn").replaceFirstChar { it.uppercase() }
+    }.take(16)
+
     private fun roundaboutExit(t: String): Int? {
         Regex("""(\d+)(?:st|nd|rd|th)?\s+exit""").find(t)?.let { return it.groupValues[1].toIntOrNull() }
         Regex("""exit\s+(\d+)""").find(t)?.let { return it.groupValues[1].toIntOrNull() }

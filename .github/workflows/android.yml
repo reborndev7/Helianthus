@@ -12,14 +12,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Decode signing key
         env:
@@ -45,15 +47,26 @@ jobs:
           ./gradlew testDebugUnitTest :app:assembleRelease
           cp app/build/outputs/apk/release/app-release.apk helianthus.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helianthus-apk
           path: helianthus.apk
 
       # Stable link for the phone: github.com/<owner>/<repo>/releases/download/android-latest/helianthus.apk
+      # version.json is what the app's update check reads; notes come from this push's commits.
       - name: Publish to "android-latest" release
         env:
           GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
         run: |
+          RANGE="$BEFORE..$GITHUB_SHA"
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || RANGE="-1 $GITHUB_SHA"
+          # Subject and body bullet lines, conventional prefixes dropped, six lines at most.
+          git log --no-merges --format='%s%n%b' $RANGE | sed -E '/^\s*$/d; /^[A-Z][a-z-]+: /d; s/^\s*[-*] *//; s/^[a-z]+(\([^)]*\))?!?: *//; s/^./\U&/; s/^/- /' | head -6 > notes.txt
+          [ -s notes.txt ] || echo "Maintenance build" > notes.txt
+          jq -n --argjson v "$((GITHUB_RUN_NUMBER + 200))" --rawfile n notes.txt \
+            --arg apk "https://github.com/$GITHUB_REPOSITORY/releases/download/android-latest/helianthus.apk" \
+            '{versionCode: $v, notes: ($n | rtrimstr("\n")), apk: $apk}' > version.json
+          cat version.json
           gh release delete android-latest --yes --cleanup-tag || true
-          gh release create android-latest helianthus.apk --title "Helianthus Android (build ${{ github.run_number }})" --notes "Open on your Android phone and install helianthus.apk."
+          gh release create android-latest helianthus.apk version.json --title "Helianthus Android (build ${{ github.run_number }})" --notes-file notes.txt
