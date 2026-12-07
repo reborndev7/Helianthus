@@ -18,6 +18,11 @@ class Prefs(ctx: Context) {
         get() = sp.getString("name", "Rider") ?: "Rider"
         set(v) = sp.edit().putString("name", v.take(16)).apply()
 
+    /** The rider's own emote; blank means the built-in (^_^), or \m/ past 100 km. */
+    var emote: String
+        get() = sp.getString("emote", "") ?: ""
+        set(v) = sp.edit().putString("emote", v.take(16)).apply()
+
     var latinOnly by bool("latinOnly", true)
     var senderOnlyMoving by bool("holdLong", true)
     var greet by bool("greet", true)

@@ -229,7 +229,7 @@ fun MessagesScreen(petals: Backdrop, go: (Tab) -> Unit) {
     var senderOnly by remember { mutableStateOf(prefs.senderOnlyMoving) }
     var latin by remember { mutableStateOf(prefs.latinOnly) }
     val last by Live.lastMessage.collectAsState()
-    val (sender, text) = last ?: ("Arjun" to "on my way")
+    val (sender, text) = last ?: ("Sender" to "message")
     val banner = DashText.banner(sender, text, 0, senderOnly, latin)
     val moving = DashText.banner(sender, text, 40, senderOnly, latin)
 

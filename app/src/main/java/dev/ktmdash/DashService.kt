@@ -203,7 +203,7 @@ class DashService : Service() {
             tripKm = Live.tripKm.value, speedKmh = Live.speedKmh.value,
             batteryPct = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 },
             track = track, greet = prefs.greet, latinOnly = prefs.latinOnly,
-            layout = prefs.layout, dim = prefs.dim,
+            layout = prefs.layout, dim = prefs.dim, emote = prefs.emote,
         ))
     }
 

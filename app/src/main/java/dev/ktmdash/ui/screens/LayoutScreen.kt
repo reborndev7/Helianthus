@@ -61,6 +61,7 @@ fun LayoutScreen(petals: Backdrop) {
     var showRemaining by remember { mutableStateOf(prefs.showRemaining) }
     var icon by remember { mutableStateOf(prefs.bannerIcon) }
     var navPreview by remember { mutableStateOf(false) }
+    var emote by remember { mutableStateOf(prefs.emote) }
     var open by remember { mutableStateOf<Slot?>(null) }
     val trip by Live.tripKm.collectAsState()
     val speed by Live.speedKmh.collectAsState()
@@ -77,7 +78,7 @@ fun LayoutScreen(petals: Backdrop) {
         hour = cal.get(Calendar.HOUR_OF_DAY), minute = cal.get(Calendar.MINUTE),
         day = cal.get(Calendar.DAY_OF_MONTH), month = cal.get(Calendar.MONTH),
         name = prefs.name, tripKm = trip, speedKmh = speed, batteryPct = 87, track = sampleTrack,
-        greet = greet, latinOnly = prefs.latinOnly, layout = layout, dim = dim,
+        greet = greet, latinOnly = prefs.latinOnly, layout = layout, dim = dim, emote = emote,
     ))
 
     ScreenColumn {
@@ -102,6 +103,11 @@ fun LayoutScreen(petals: Backdrop) {
                         Column(Modifier.padding(start = 16.dp, bottom = 8.dp)) {
                             for (choice in DashText.Item.entries) Choice(choice.label, choice == item) {
                                 layout = layout + (slot to choice); prefs.layout = layout; changed()
+                            }
+                            if (item == DashText.Item.EMOTE) Box(Modifier.padding(end = 16.dp, top = 4.dp, bottom = 4.dp)) {
+                                GlassField(petals, emote, "Your emote, e.g. \\o/ or <3 (blank: (^_^))") {
+                                    emote = it.take(slot.max); prefs.emote = emote; changed()
+                                }
                             }
                             Choice("Dim this slot", slot in dim, box = true) {
                                 dim = if (slot in dim) dim - slot else dim + slot; prefs.dim = dim; changed()

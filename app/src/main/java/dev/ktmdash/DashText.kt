@@ -1,5 +1,6 @@
 package dev.ktmdash
 
+import dev.ktmdash.ble.BccuProtocol
 import dev.ktmdash.ble.DashFrame
 import dev.ktmdash.ble.Slot
 import dev.ktmdash.nav.NavParse
@@ -43,6 +44,7 @@ object DashText {
         val latinOnly: Boolean = true,
         val layout: Map<Slot, Item> = DEFAULT_LAYOUT,
         val dim: Set<Slot> = emptySet(),
+        val emote: String = "",
     )
 
     fun greeting(hour: Int, name: String): String {
@@ -77,13 +79,15 @@ object DashText {
             }
             Item.NAME -> name
             Item.MUSIC -> i.track.orEmpty()
-            Item.EMOTE -> emote(i.tripKm)
+            Item.EMOTE -> i.emote.trim().ifEmpty { emote(i.tripKm) }
         }
     }
 
     /** The idle card: each slot filled from the rider's layout. */
     fun idle(i: Idle): DashFrame = DashFrame.of(
         Slot.entries.associateWith { slot -> sanitize(value(i.layout[slot] ?: Item.OFF, i, slot.max), i.latinOnly) },
+        // The dash draws the centre text only while a turn icon shows (field-tested in KTM-Nav-GEN3).
+        icon = BccuProtocol.TurnIcon.PASS_STATION,
         dim = i.dim,
     )
 
