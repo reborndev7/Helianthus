@@ -22,7 +22,13 @@ import android.os.BatteryManager
 import android.os.IBinder
 import android.os.SystemClock
 import android.view.KeyEvent
+import dev.ktmdash.ble.BccuProtocol
 import dev.ktmdash.ble.BccuProtocol.HandlebarButton
+import dev.ktmdash.nav.Guide
+import dev.ktmdash.nav.LatLon
+import dev.ktmdash.nav.Router
+import dev.ktmdash.search.Navigate
+import kotlinx.coroutines.withContext
 import dev.ktmdash.ble.BccuProtocol.TurnIcon
 import dev.ktmdash.ble.DashFrame
 import dev.ktmdash.ble.DashLink
@@ -37,7 +43,7 @@ import java.util.Calendar
 
 /**
  * Foreground service that owns the Bluetooth link to the dash and decides what the centre
- * panel shows: live guidance while Maps navigates, the idle card otherwise. Messages and
+ * panel shows: live guidance while a route runs, the idle card otherwise. Messages and
  * calls pop the 16-character banner over either. Publishes everything to [Live].
  */
 class DashService : Service() {
@@ -89,6 +95,8 @@ class DashService : Service() {
             ACTION_FORGET -> { link?.forget(); prefs.bikeName = null }
             ACTION_SYMBOL_TEST -> runSymbolTest()
             ACTION_OFF -> { prefs.enabled = false; stopSelf() }
+            ACTION_ROUTE_START -> route(LatLon(intent.getDoubleExtra(EXTRA_LAT, 0.0), intent.getDoubleExtra(EXTRA_LON, 0.0)))
+            ACTION_ROUTE_END -> endRoute()
         }
         return START_STICKY
     }
@@ -117,8 +125,12 @@ class DashService : Service() {
         link?.show(f)
     }
 
-    /** Guidance update from Maps; null when guidance ended. */
+    /** Guidance update from Maps; null when guidance ended. Ignored while the app routes. */
     fun onNav(frame: DashFrame?) {
+        if (guide == null) setNav(frame)
+    }
+
+    private fun setNav(frame: DashFrame?) {
         nav = frame
         Live.navigating.value = frame != null
         if (symbolTest == null) show(frame?.let(::guided) ?: idleFrame())
@@ -137,10 +149,73 @@ class DashService : Service() {
         else banner(DashText.sanitize(c.name, prefs.latinOnly).take(DashText.BANNER_MAX), Long.MAX_VALUE)
     }
 
-    private fun banner(text: String, until: Long) {
+    private fun banner(text: String, until: Long, icon: BccuProtocol.NotificationIcon = prefs.bannerIcon) {
         bannerUntil = until
-        link?.banner(text, prefs.bannerIcon)
+        link?.banner(text, icon)
     }
+
+    // ---- in-app routing ----
+
+    private var guide: Guide? = null
+    private var dest: LatLon? = null
+    private var routing: Job? = null
+    private var lastRouteAt = 0L
+    private val router by lazy {
+        Router(BuildConfig.GOOGLE_PLACES_KEY, Navigate::http).also { it.androidHeaders = Navigate.androidHeaders(this) }
+    }
+
+    /** Fetch a route from where the rider is to [to]; also used to reroute. */
+    private fun route(to: LatLon) {
+        dest = to
+        if (routing?.isActive == true) return
+        lastRouteAt = now()
+        Live.routeNote.value = "Finding a route"
+        routing = scope.launch {
+            val from = Live.here.value ?: lastKnown()
+            val r = from?.let { withContext(Dispatchers.IO) { router.route(it, to, prefs.twoWheeler, prefs.leftHandRoundabouts) } }
+            if (dest != to) return@launch // ended meanwhile
+            if (r == null) {
+                Live.routeNote.value = if (from == null) "Waiting for GPS" else "No route found. Check the connection."
+                if (guide == null) endRoute()
+                return@launch
+            }
+            Live.routeNote.value = null
+            guide = Guide(r)
+            Live.route.value = r
+            from?.let(::follow)
+        }
+    }
+
+    private fun endRoute() {
+        routing?.cancel()
+        guide = null; dest = null
+        Live.route.value = null; Live.guide.value = null
+        setNav(null)
+    }
+
+    private fun follow(here: LatLon) {
+        val g = guide ?: return
+        val s = g.update(here)
+        Live.guide.value = s
+        when {
+            s.arrived -> {
+                endRoute()
+                banner("Arrived", now() + BANNER_MS, BccuProtocol.NotificationIcon.TARGET_REACHED)
+            }
+            s.offRoute && now() - lastRouteAt > REROUTE_MS -> {
+                banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
+                dest?.let(::route)
+            }
+            else -> setNav(s.frame)
+        }
+    }
+
+    @Suppress("MissingPermission") // only called once location is granted
+    private fun lastKnown(): LatLon? = runCatching {
+        val lm = getSystemService(LocationManager::class.java)
+        (lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER))
+            ?.let { LatLon(it.latitude, it.longitude) }
+    }.getOrNull()
 
     private fun guided(f: DashFrame) =
         DashText.guided(f, prefs.guidanceInfo, prefs.showEta, prefs.showRemaining, track, prefs.latinOnly)
@@ -235,6 +310,9 @@ class DashService : Service() {
             lastFix = loc
         }
         Live.tripKm.value = (tripMeters / 1000).toInt()
+        val here = LatLon(loc.latitude, loc.longitude)
+        Live.here.value = here
+        if (loc.accuracy <= 50f) follow(here)
     }
 
     // ---- symbol test (Pairing screen): every arrow, 1.2 s each ----
@@ -275,6 +353,7 @@ class DashService : Service() {
         link?.stop()
         runCatching { getSystemService(LocationManager::class.java).removeUpdates(gpsListener) }
         Live.link.value = DashLink.State.IDLE
+        Live.route.value = null; Live.guide.value = null
         super.onDestroy()
     }
 
@@ -295,6 +374,14 @@ class DashService : Service() {
         const val EXTRA_ADDRESS = "address"
         const val ACTION_SYMBOL_TEST = "dev.ktmdash.SYMBOL_TEST"
         const val ACTION_OFF = "dev.ktmdash.OFF"
+        const val ACTION_ROUTE_START = "dev.ktmdash.ROUTE_START"
+        const val ACTION_ROUTE_END = "dev.ktmdash.ROUTE_END"
+        const val EXTRA_LAT = "lat"
+        const val EXTRA_LON = "lon"
+        const val REROUTE_MS = 15_000L
+
+        fun startRoute(ctx: Context, to: LatLon) = Prefs(ctx).run { enabled = true }.let { ctx.startForegroundService(
+            Intent(ctx, DashService::class.java).setAction(ACTION_ROUTE_START).putExtra(EXTRA_LAT, to.lat).putExtra(EXTRA_LON, to.lon)) }
 
         private fun has(ctx: Context, p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
