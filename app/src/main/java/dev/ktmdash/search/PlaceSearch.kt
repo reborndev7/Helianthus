@@ -30,7 +30,7 @@ class PlaceSearch(
     private val http: (Request) -> Response,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    data class Request(val url: String, val headers: Map<String, String> = emptyMap(), val body: String? = null)
+    data class Request(val url: String, val headers: Map<String, String> = emptyMap(), val body: String? = null, val timeoutMs: Int = TIMEOUT_MS)
     data class Response(val code: Int, val body: String)
 
     private val benchedUntil = mutableMapOf<String, Long>()
@@ -76,6 +76,20 @@ class PlaceSearch(
             mapOf("X-Goog-Api-Key" to googleKey, "Content-Type" to "application/json") + androidHeaders,
             body.toString(),
         ))
+    }
+
+    /** Coordinates for a Google suggestion (Place Details, location only). Null when it can't. */
+    fun locate(p: Place): Place? {
+        if (p.lat != null) return p
+        val id = p.googleId ?: return null
+        if (googleKey.isBlank()) return null
+        val res = runCatching {
+            http(Request("https://places.googleapis.com/v1/places/$id",
+                mapOf("X-Goog-Api-Key" to googleKey, "X-Goog-FieldMask" to "location") + androidHeaders))
+        }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val loc = runCatching { JSONObject(res.body).getJSONObject("location") }.getOrNull() ?: return null
+        return p.copy(lat = loc.getDouble("latitude"), lon = loc.getDouble("longitude"))
     }
 
     private fun geoapify(q: String, lat: Double?, lon: Double?): Response {

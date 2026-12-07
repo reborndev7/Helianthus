@@ -1,0 +1,93 @@
+package dev.ktmdash.nav
+
+import dev.ktmdash.ble.DashFrame
+import java.util.Calendar
+import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * Follows the rider along a [Route]: where they are on it, the next turn and how far, and
+ * when they have left it or arrived. Pure, fed one GPS fix at a time.
+ */
+class Guide(val route: Route) {
+    data class State(
+        val frame: DashFrame, val step: Int, val toTurnM: Double, val remainingM: Double,
+        val offRoute: Boolean, val arrived: Boolean,
+    )
+
+    private val pts = route.points
+    /** Distance along the route to each point. */
+    private val along = DoubleArray(pts.size).also { for (i in 1 until pts.size) it[i] = it[i - 1] + meters(pts[i - 1], pts[i]) }
+    private var seg = 0
+    private var misses = 0
+
+    private fun at(step: Step) = along[step.pointIndex.coerceIn(0, pts.size - 1)]
+
+    fun update(here: LatLon, nowMs: Long = System.currentTimeMillis()): State {
+        // ponytail: searches a window ahead of the last segment; a rider who skips far ahead
+        // without leaving the line snaps late. Widen the window if that shows on a ride.
+        // Router only returns routes of two or more points, so the loop runs at least once.
+        var bestD = Double.MAX_VALUE
+        var bestAlong = 0.0
+        var bestSeg = seg
+        for (i in maxOf(0, seg - 2) until minOf(pts.size - 1, seg + 80)) {
+            val (d, t) = toSegment(here, pts[i], pts[i + 1])
+            if (d < bestD) {
+                bestD = d; bestSeg = i; bestAlong = along[i] + t * (along[i + 1] - along[i])
+            }
+        }
+        seg = bestSeg
+        misses = if (bestD > OFF_ROUTE_M) misses + 1 else 0
+
+        val total = along.last()
+        val remaining = (total - bestAlong).coerceAtLeast(0.0)
+        val nextIdx = route.steps.indexOfFirst { at(it) > bestAlong + 5 }.takeIf { it >= 0 } ?: route.steps.lastIndex
+        val next = route.steps.getOrNull(nextIdx)
+        val toTurn = next?.let { (at(it) - bestAlong).coerceAtLeast(0.0) } ?: remaining
+        val etaMs = nowMs + (route.durationS * (if (total > 0) remaining / total else 0.0) * 1000).toLong()
+        val cal = Calendar.getInstance().apply { timeInMillis = etaMs }
+        val frame = DashFrame(
+            icon = next?.icon,
+            distance = distance(toTurn),
+            road = next?.road?.ifEmpty { next.instruction }.orEmpty().take(32),
+            eta = "%d:%02d".format(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE)),
+            remaining = distance(remaining),
+        )
+        val arrived = remaining < ARRIVE_M || meters(here, pts.last()) < ARRIVE_M
+        return State(frame, nextIdx, toTurn, remaining, misses >= OFF_ROUTE_FIXES, arrived)
+    }
+
+    companion object {
+        const val OFF_ROUTE_M = 50.0
+        const val OFF_ROUTE_FIXES = 3
+        const val ARRIVE_M = 30.0
+
+        /** "400 m", "1.2 km", "34 km": fits the 8-character slots. */
+        fun distance(m: Double): String = when {
+            m < 995 -> "${(m / 10).roundToInt() * 10} m"
+            m < 9_950 -> "%.1f km".format(Locale.US, m / 1000)
+            else -> "${(m / 1000).roundToInt()} km"
+        }
+
+        /** Equirectangular distance in metres: plenty for the short spans compared here. */
+        fun meters(a: LatLon, b: LatLon): Double {
+            val x = Math.toRadians(b.lon - a.lon) * cos(Math.toRadians((a.lat + b.lat) / 2))
+            val y = Math.toRadians(b.lat - a.lat)
+            return sqrt(x * x + y * y) * 6_371_000
+        }
+
+        /** Distance from [p] to segment a-b, and how far along it (0..1) the closest point is. */
+        private fun toSegment(p: LatLon, a: LatLon, b: LatLon): Pair<Double, Double> {
+            val k = cos(Math.toRadians(a.lat))
+            val bx = (b.lon - a.lon) * k
+            val by = b.lat - a.lat
+            val px = (p.lon - a.lon) * k
+            val py = p.lat - a.lat
+            val len = bx * bx + by * by
+            val t = if (len == 0.0) 0.0 else ((px * bx + py * by) / len).coerceIn(0.0, 1.0)
+            return meters(p, LatLon(a.lat + t * by, a.lon + t * (b.lon - a.lon))) to t
+        }
+    }
+}
