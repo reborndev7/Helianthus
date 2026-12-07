@@ -52,6 +52,9 @@ class DashLink(private val context: Context) {
     val knownAddress: String? get() = keys.lastAddress()
 
     /** Handlebar buttons currently held, delivered on every change. */
+    /** Diagnostic lines for the connection log. */
+    var onLog: (String) -> Unit = {}
+
     var onButtons: (Set<BccuProtocol.HandlebarButton>) -> Unit = {}
 
     private val main = Handler(Looper.getMainLooper())
@@ -179,6 +182,7 @@ class DashLink(private val context: Context) {
         }.let {}
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) = main.post {
+            reportCapabilities(g)
             if (g.getService(BccuProtocol.MAIN_SERVICE) == null) {
                 // Not a compatible dash: say so, and don't keep retrying it.
                 _problem.value = "${g.device.name ?: "That device"} isn't a compatible dash"
@@ -300,6 +304,18 @@ class DashLink(private val context: Context) {
         private const val HANDSHAKE_TIMEOUT_MS = 15_000L
         private const val RECONNECT_MIN_MS = 2_000L
         private const val RECONNECT_MAX_MS = 30_000L
+    }
+    /**
+     * Read-only probe for the log: every GATT service and characteristic the dash exposes, and
+     * the Classic Bluetooth profiles it advertised. Bigger KTM TFTs stream map images on an RFCOMM
+     * channel (ccca1fb3); if this dash lists it, pictures may be possible.
+     */
+    private fun reportCapabilities(g: BluetoothGatt) {
+        for (s in g.services) onLog("service ${s.uuid.toString().take(8)}: " +
+            s.characteristics.joinToString(" ") { "${it.uuid.toString().take(8)}/${it.properties}" })
+        val classic = g.device.uuids.orEmpty().map { it.uuid.toString().take(8) }
+        onLog("classic profiles: ${classic.ifEmpty { listOf("none") }.joinToString(" ")}")
+        if (classic.any { it == "ccca1fb3" || it == "ccc01fb3" }) onLog("map image channel advertised")
     }
 }
 

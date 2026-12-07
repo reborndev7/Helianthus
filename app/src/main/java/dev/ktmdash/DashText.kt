@@ -45,6 +45,7 @@ object DashText {
         val layout: Map<Slot, Item> = DEFAULT_LAYOUT,
         val dim: Set<Slot> = emptySet(),
         val emote: String = "",
+        val icon: BccuProtocol.TurnIcon = BccuProtocol.TurnIcon.PASS_STATION,
     )
 
     fun greeting(hour: Int, name: String): String {
@@ -87,9 +88,19 @@ object DashText {
     fun idle(i: Idle): DashFrame = DashFrame.of(
         Slot.entries.associateWith { slot -> sanitize(value(i.layout[slot] ?: Item.OFF, i, slot.max), i.latinOnly) },
         // The dash draws the centre text only while a turn icon shows (field-tested in KTM-Nav-GEN3).
-        icon = BccuProtocol.TurnIcon.PASS_STATION,
+        icon = i.icon,
         dim = i.dim,
     )
+
+    /** A readable name for a dash icon, for pickers. */
+    fun iconName(i: BccuProtocol.TurnIcon): String {
+        val n = i.name
+        if (n.startsWith("RAB_SECT_")) {
+            val (exit, side) = n.removePrefix("RAB_SECT_").split('_')
+            return "Roundabout exit $exit, ${if (side == "LH") "left-hand" else "right-hand"}"
+        }
+        return n.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
 
     /** During guidance, what the Info slot shows. */
     enum class Guidance(val label: String) { MANEUVER("Turn, in words"), MUSIC("Now playing"), OFF("Nothing") }

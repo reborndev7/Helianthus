@@ -10,3 +10,4 @@ captures/
 *.apk
 *.p12
 *.jks
+.claude/

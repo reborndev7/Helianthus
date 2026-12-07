@@ -61,6 +61,8 @@ fun LayoutScreen(petals: Backdrop) {
     var showRemaining by remember { mutableStateOf(prefs.showRemaining) }
     var icon by remember { mutableStateOf(prefs.bannerIcon) }
     var navPreview by remember { mutableStateOf(false) }
+    var idleIcon by remember { mutableStateOf(prefs.idleIcon) }
+    var iconOpen by remember { mutableStateOf(false) }
     var emote by remember { mutableStateOf(prefs.emote) }
     var open by remember { mutableStateOf<Slot?>(null) }
     val trip by Live.tripKm.collectAsState()
@@ -78,7 +80,7 @@ fun LayoutScreen(petals: Backdrop) {
         hour = cal.get(Calendar.HOUR_OF_DAY), minute = cal.get(Calendar.MINUTE),
         day = cal.get(Calendar.DAY_OF_MONTH), month = cal.get(Calendar.MONTH),
         name = prefs.name, tripKm = trip, speedKmh = speed, batteryPct = 87, track = sampleTrack,
-        greet = greet, latinOnly = prefs.latinOnly, layout = layout, dim = dim, emote = emote,
+        greet = greet, latinOnly = prefs.latinOnly, layout = layout, dim = dim, emote = emote, icon = idleIcon,
     ))
 
     ScreenColumn {
@@ -116,6 +118,18 @@ fun LayoutScreen(petals: Backdrop) {
                     }
                     Hairline()
                 }
+                GlassRow("Dash picture", "Any of the dash's ${TurnIcon.entries.size - 2} built-in icons, beside the text",
+                    onClick = { iconOpen = !iconOpen }) {
+                    Text(DashText.iconName(idleIcon), style = T.Body.copy(fontSize = 13.sp, color = C.Soft), maxLines = 1)
+                }
+                AnimatedVisibility(iconOpen) {
+                    Column(Modifier.padding(start = 16.dp, bottom = 8.dp)) {
+                        for (i in TurnIcon.entries.drop(2)) Choice(DashText.iconName(i), i == idleIcon) {
+                            idleIcon = i; prefs.idleIcon = i; changed()
+                        }
+                    }
+                }
+                Hairline()
                 CheckRow("Greeting on connect", "\"${DashText.greeting(19, prefs.name)}\" for 5 s, where the greeting line is", greet, last = true) {
                     greet = it; prefs.greet = it; changed()
                 }

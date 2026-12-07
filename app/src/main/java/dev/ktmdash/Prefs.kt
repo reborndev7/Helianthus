@@ -23,6 +23,14 @@ class Prefs(ctx: Context) {
         get() = sp.getString("emote", "") ?: ""
         set(v) = sp.edit().putString("emote", v.take(16)).apply()
 
+    /** Off: the service stays stopped (no Bluetooth, GPS or notification) until turned on. */
+    var enabled by bool("enabled", true)
+
+    /** The picture on the idle card: any of the dash's built-in icons. */
+    var idleIcon: BccuProtocol.TurnIcon
+        get() = runCatching { BccuProtocol.TurnIcon.valueOf(sp.getString("idleIcon", null)!!) }.getOrDefault(BccuProtocol.TurnIcon.PASS_STATION)
+        set(v) = sp.edit().putString("idleIcon", v.name).apply()
+
     var latinOnly by bool("latinOnly", true)
     var senderOnlyMoving by bool("holdLong", true)
     var greet by bool("greet", true)

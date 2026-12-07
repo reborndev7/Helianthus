@@ -125,6 +125,7 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
     val tick = resumeTick()
     val listening = remember(tick) { ctx.packageName in NotificationManagerCompat.getEnabledListenerPackages(ctx) }
     val bluetooth = remember(tick) { DashService.hasBluetooth(ctx) }
+    var on by remember(tick) { mutableStateOf(prefs.enabled) }
 
     ScreenColumn {
         Glass(petals, Modifier.fillMaxWidth()) {
@@ -157,6 +158,9 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
         }
 
         GlassColumn(petals) {
+            CheckRow("Helianthus on", if (on) "Linked to your dash in the background" else "Off: no Bluetooth, GPS or notification", on) {
+                on = it; DashService.setEnabled(ctx, it)
+            }
             GlassRow("Dash link", "Encrypted Bluetooth LE, auto-reconnect", onClick = { open(Sub.Pairing) }) {
                 Text(linkLabel(link), style = T.Sub.copy(fontSize = 13.sp, color = C.Soft))
             }
@@ -197,6 +201,7 @@ fun DashPreview(f: DashFrame) {
     ) {
         val saira = T.Body.copy(fontFamily = Saira)
         fun a(slot: Slot) = if (slot in f.dim) .5f else 1f
+        f.icon?.let { Text("Icon: ${DashText.iconName(it)}", style = T.Sub.copy(fontSize = 11.sp, color = C.Faint)) }
         Row(verticalAlignment = Alignment.Bottom) {
             Text(f.distance.ifEmpty { " " }, style = saira.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp),
                 modifier = Modifier.weight(1f).alpha(a(Slot.DISTANCE)))
@@ -425,7 +430,7 @@ fun PairingScreen(petals: Backdrop) {
             }
 
             OrangeButton(if (link == DashLink.State.SCANNING) "Searching..." else "Scan for bike", enabled = link != DashLink.State.SCANNING) {
-                needBluetooth { DashService.start(ctx, DashService.ACTION_DISCOVER) }
+                needBluetooth { prefs.enabled = true; DashService.start(ctx, DashService.ACTION_DISCOVER) }
             }
             problem?.let { Text(it, style = T.Sub.copy(color = C.OrangeText)) }
 

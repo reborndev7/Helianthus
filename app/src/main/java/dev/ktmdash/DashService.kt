@@ -88,6 +88,7 @@ class DashService : Service() {
             ACTION_CONNECT -> { startLink(); intent.getStringExtra(EXTRA_ADDRESS)?.let { link?.connectTo(it) } }
             ACTION_FORGET -> { link?.forget(); prefs.bikeName = null }
             ACTION_SYMBOL_TEST -> runSymbolTest()
+            ACTION_OFF -> { prefs.enabled = false; stopSelf() }
         }
         return START_STICKY
     }
@@ -95,6 +96,7 @@ class DashService : Service() {
     private fun startLink() {
         if (link != null || !hasBluetooth(this)) return
         val l = DashLink(this)
+        l.onLog = { Live.log(it) }
         l.onButtons = { now -> onPressed(now - held); held = now }
         link = l
         scope.launch {
@@ -203,7 +205,7 @@ class DashService : Service() {
             tripKm = Live.tripKm.value, speedKmh = Live.speedKmh.value,
             batteryPct = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 },
             track = track, greet = prefs.greet, latinOnly = prefs.latinOnly,
-            layout = prefs.layout, dim = prefs.dim, emote = prefs.emote,
+            layout = prefs.layout, dim = prefs.dim, emote = prefs.emote, icon = prefs.idleIcon,
         ))
     }
 
@@ -257,7 +259,9 @@ class DashService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setContentTitle(getString(R.string.app_name))
             .setContentText("Keeping your dash linked")
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setSmallIcon(R.drawable.ic_notify)
+            .addAction(Notification.Action.Builder(null, "Turn off",
+                PendingIntent.getService(this, 1, Intent(this, DashService::class.java).setAction(ACTION_OFF), PendingIntent.FLAG_IMMUTABLE)).build())
             .setContentIntent(open)
             .setOngoing(true)
             .build()
@@ -290,13 +294,21 @@ class DashService : Service() {
         const val ACTION_FORGET = "dev.ktmdash.FORGET"
         const val EXTRA_ADDRESS = "address"
         const val ACTION_SYMBOL_TEST = "dev.ktmdash.SYMBOL_TEST"
+        const val ACTION_OFF = "dev.ktmdash.OFF"
 
         private fun has(ctx: Context, p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
         fun hasBluetooth(ctx: Context) =
             has(ctx, Manifest.permission.BLUETOOTH_CONNECT) && has(ctx, Manifest.permission.BLUETOOTH_SCAN)
 
-        fun start(ctx: Context, action: String? = null) =
-            ctx.startForegroundService(Intent(ctx, DashService::class.java).setAction(action))
+        /** Starts the service unless the rider turned Helianthus off. */
+        fun start(ctx: Context, action: String? = null) {
+            if (Prefs(ctx).enabled) ctx.startForegroundService(Intent(ctx, DashService::class.java).setAction(action))
+        }
+
+        fun setEnabled(ctx: Context, on: Boolean) {
+            Prefs(ctx).enabled = on
+            if (on) start(ctx, ACTION_RELOAD) else ctx.stopService(Intent(ctx, DashService::class.java))
+        }
     }
 }
