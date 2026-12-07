@@ -7,9 +7,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import dev.ktmdash.R
@@ -33,10 +35,17 @@ object C {
     val Banner = Color(0xFFDDE1E5)
 }
 
-// ponytail: Barlow and Saira not bundled yet; system sans stands in until the TTFs are added to res/font.
 val Bricolage = FontFamily(Font(R.font.bricolage_bold, FontWeight.Bold), Font(R.font.bricolage_extrabold, FontWeight.ExtraBold))
-val Barlow = FontFamily.SansSerif
-val Saira = FontFamily.SansSerif
+val Barlow = FontFamily(
+    Font(R.font.barlow_regular, FontWeight.Normal),
+    Font(R.font.barlow_medium, FontWeight.Medium),
+    Font(R.font.barlow_semibold, FontWeight.SemiBold),
+)
+/** Saira is one variable file; each weight is a setting on it. Used only for dash replicas. */
+@OptIn(ExperimentalTextApi::class)
+val Saira = FontFamily(listOf(FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map { w ->
+    Font(R.font.saira, w, variationSettings = FontVariation.Settings(FontVariation.weight(w.weight)))
+})
 
 object T {
     val Title = TextStyle(fontFamily = Bricolage, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, letterSpacing = (-0.24).sp, color = C.Text)

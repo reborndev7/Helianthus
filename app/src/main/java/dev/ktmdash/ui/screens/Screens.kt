@@ -449,13 +449,19 @@ fun GlassField(petals: Backdrop, value: String, placeholder: String, onChange: (
 @Composable
 fun LicencesScreen(petals: Backdrop) {
     val ctx = LocalContext.current
-    val text = remember { ctx.assets.open("licenses/KTM-Nav-GEN3.txt").bufferedReader().use { it.readText() } }
+    val licences = listOf(
+        Triple("KTM-Nav-GEN3", "Dash protocol and navigation parsing are adapted from this project.", "KTM-Nav-GEN3.txt"),
+        Triple("Barlow, Saira, Bricolage Grotesque", "Fonts, SIL Open Font License 1.1.", "OFL.txt"),
+    )
     ScreenColumn {
-        Glass(petals, Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("KTM-Nav-GEN3", style = T.Body.copy(fontWeight = FontWeight.SemiBold))
-                Text("Dash protocol and navigation parsing are adapted from this project.", style = T.Sub)
-                Text(text, style = T.Body.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal, color = C.Muted, lineHeight = 17.sp))
+        for ((name, what, file) in licences) {
+            val text = remember(file) { ctx.assets.open("licenses/$file").bufferedReader().use { it.readText() } }
+            Glass(petals, Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(name, style = T.Body.copy(fontWeight = FontWeight.SemiBold))
+                    Text(what, style = T.Sub)
+                    Text(text, style = T.Body.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal, color = C.Muted, lineHeight = 17.sp))
+                }
             }
         }
     }
