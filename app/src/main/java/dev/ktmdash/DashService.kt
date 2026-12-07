@@ -1,0 +1,286 @@
+package dev.ktmdash
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.IBinder
+import android.os.SystemClock
+import android.view.KeyEvent
+import dev.ktmdash.ble.BccuProtocol.HandlebarButton
+import dev.ktmdash.ble.BccuProtocol.TurnIcon
+import dev.ktmdash.ble.DashFrame
+import dev.ktmdash.ble.DashLink
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Calendar
+
+/**
+ * Foreground service that owns the Bluetooth link to the dash and decides what the centre
+ * panel shows: live guidance while Maps navigates, the idle card otherwise. Messages and
+ * calls pop the 16-character banner over either. Publishes everything to [Live].
+ */
+class DashService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var prefs: Prefs
+    private var link: DashLink? = null
+    private var nav: DashFrame? = null
+    private var bannerUntil = 0L
+    private var linkedAt = 0L
+    private var call: Call? = null
+    private var held = emptySet<HandlebarButton>()
+    private var pendingTap: Job? = null
+    private var lastTap: HandlebarButton? = null
+    private var symbolTest: Job? = null
+    private var track: String? = null
+    private var lastFix: Location? = null
+    private var tripMeters = 0.0
+
+    /** A ringing or live call, with the dialer's own Answer / Decline (or Hang up) intents. */
+    data class Call(val name: String, val answer: PendingIntent?, val end: PendingIntent?)
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        val gps = has(this, Manifest.permission.ACCESS_FINE_LOCATION)
+        startForeground(NOTIF_ID, notice(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+            (if (gps) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0))
+        instance = this
+        startLink()
+        if (gps) startGps()
+
+        // Once a second: expire the banner, refresh the idle card (clock, greeting, track).
+        scope.launch {
+            while (true) {
+                if (bannerUntil != 0L && now() > bannerUntil) { bannerUntil = 0L; link?.banner("") }
+                track = if (prefs.nowPlaying) nowPlaying() else null
+                if (nav == null && symbolTest == null) show(idleFrame())
+                delay(1_000)
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_RELOAD -> { startLink(); if (nav == null) show(idleFrame()) }
+            ACTION_PAIR -> { startLink(); link?.pairNew() }
+            ACTION_SYMBOL_TEST -> runSymbolTest()
+        }
+        return START_STICKY
+    }
+
+    private fun startLink() {
+        if (link != null || !hasBluetooth(this)) return
+        val l = DashLink(this)
+        l.onButtons = { now -> onPressed(now - held); held = now }
+        link = l
+        scope.launch {
+            l.state.collect {
+                Live.link.value = it
+                Live.log("link ${it.name.lowercase()}")
+                if (it == DashLink.State.CONNECTED) { linkedAt = now(); Live.frame.value.let { f -> l.show(f) } }
+            }
+        }
+        scope.launch { l.bikeName.collect { Live.bike.value = it } }
+        l.start()
+    }
+
+    private fun show(f: DashFrame) {
+        Live.frame.value = f
+        link?.show(f)
+    }
+
+    /** Guidance update from Maps; null when guidance ended. */
+    fun onNav(frame: DashFrame?) {
+        nav = frame
+        Live.navigating.value = frame != null
+        if (symbolTest == null) show(frame ?: idleFrame())
+    }
+
+    fun onMessage(sender: String, text: String) {
+        Live.lastMessage.value = sender to text
+        if (call != null) return // the caller's name keeps the banner
+        banner(DashText.banner(sender, text, Live.speedKmh.value, prefs.senderOnlyMoving, prefs.latinOnly), now() + BANNER_MS)
+    }
+
+    /** Call notification posted (or updated); null when it went away. */
+    fun onCall(c: Call?) {
+        call = c
+        if (c == null) banner("", 0L)
+        else banner(DashText.sanitize(c.name, prefs.latinOnly).take(DashText.BANNER_MAX), Long.MAX_VALUE)
+    }
+
+    private fun banner(text: String, until: Long) {
+        bannerUntil = until
+        link?.banner(text)
+    }
+
+    // ---- handlebar buttons ----
+
+    /** Presses, not releases. A call takes SET (answer) and BACK (decline or hang up) whatever the mode. */
+    private fun onPressed(pressed: Set<HandlebarButton>) {
+        for (b in pressed) {
+            Live.log("button ${b.name}")
+            val c = call
+            if (c != null) {
+                when (b) {
+                    HandlebarButton.SET -> c.answer?.let { runCatching { it.send() } }
+                    HandlebarButton.BACK -> c.end?.let { runCatching { it.send() } }
+                    else -> Unit
+                }
+                continue
+            }
+            if (!prefs.buttonsOn) continue
+            when (b) {
+                HandlebarButton.SET -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                HandlebarButton.BACK -> banner("", 0L)
+                // UP and DOWN wait a moment for a second press: double tap is volume.
+                HandlebarButton.UP, HandlebarButton.DOWN -> if (pendingTap?.isActive == true && lastTap == b) {
+                    pendingTap?.cancel()
+                    volume(if (b == HandlebarButton.UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER)
+                } else {
+                    pendingTap?.cancel()
+                    lastTap = b
+                    pendingTap = scope.launch {
+                        delay(DOUBLE_TAP_MS)
+                        mediaKey(if (b == HandlebarButton.UP) KeyEvent.KEYCODE_MEDIA_NEXT else KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun mediaKey(code: Int) {
+        val audio = getSystemService(AudioManager::class.java)
+        val t = SystemClock.uptimeMillis()
+        audio.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0))
+        audio.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0))
+    }
+
+    private fun volume(direction: Int) =
+        getSystemService(AudioManager::class.java).adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+
+    // ---- idle card inputs ----
+
+    private fun idleFrame(): DashFrame {
+        val cal = Calendar.getInstance()
+        return DashText.idle(DashText.Idle(
+            hour = cal.get(Calendar.HOUR_OF_DAY), minute = cal.get(Calendar.MINUTE),
+            name = prefs.name,
+            sinceLinkMs = if (linkedAt == 0L) Long.MAX_VALUE else now() - linkedAt,
+            tripKm = Live.tripKm.value, track = track,
+            greet = prefs.greet, clock = prefs.clock, nowPlaying = prefs.nowPlaying, emotes = prefs.emotes,
+            latinOnly = prefs.latinOnly,
+        ))
+    }
+
+    /** "Title - Artist" of whatever is playing. Readable because the notification listener is enabled. */
+    private fun nowPlaying(): String? = runCatching {
+        getSystemService(MediaSessionManager::class.java)
+            .getActiveSessions(ComponentName(this, DashNotificationListener::class.java))
+            .firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?.metadata?.let { m ->
+                listOfNotNull(m.getString(MediaMetadata.METADATA_KEY_TITLE), m.getString(MediaMetadata.METADATA_KEY_ARTIST))
+                    .filter { it.isNotBlank() }.joinToString(" - ").ifEmpty { null }
+            }
+    }.getOrNull()
+
+    @Suppress("MissingPermission") // checked in onCreate
+    private fun startGps() {
+        getSystemService(LocationManager::class.java)
+            .requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, gpsListener, mainLooper)
+    }
+
+    // Trip counts only good fixes while moving, so GPS jitter at a standstill adds nothing.
+    private val gpsListener = LocationListener { loc ->
+        Live.speedKmh.value = (loc.speed * 3.6f).toInt()
+        val prev = lastFix
+        if (loc.accuracy <= 25f && loc.speed > 1.5f) {
+            if (prev != null) tripMeters += prev.distanceTo(loc)
+            lastFix = loc
+        }
+        Live.tripKm.value = (tripMeters / 1000).toInt()
+    }
+
+    // ---- symbol test (Pairing screen): every arrow, 1.2 s each ----
+
+    private fun runSymbolTest() {
+        if (symbolTest?.isActive == true) return
+        symbolTest = scope.launch {
+            for (icon in TurnIcon.entries.drop(2)) {
+                show(DashFrame(icon, "888 m", icon.name.take(16), "Symbol test: ${icon.name}", "88:88", "888 km"))
+                delay(1_200)
+            }
+            symbolTest = null
+            show(nav ?: idleFrame())
+        }
+    }
+
+    private fun notice(): Notification {
+        val mgr = getSystemService(NotificationManager::class.java)
+        if (mgr.getNotificationChannel(CHANNEL) == null)
+            mgr.createNotificationChannel(NotificationChannel(CHANNEL, "Dash link", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText("Keeping your dash linked")
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun now() = System.currentTimeMillis()
+
+    override fun onDestroy() {
+        instance = null
+        scope.cancel()
+        link?.stop()
+        runCatching { getSystemService(LocationManager::class.java).removeUpdates(gpsListener) }
+        Live.link.value = DashLink.State.IDLE
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        /** Live service, for the notification listener. Main thread only. */
+        var instance: DashService? = null; private set
+
+        const val CHANNEL = "dash.link"
+        const val NOTIF_ID = 1
+        const val BANNER_MS = 8_000L
+        const val DOUBLE_TAP_MS = 350L
+        const val ACTION_RELOAD = "dev.ktmdash.RELOAD"
+        const val ACTION_PAIR = "dev.ktmdash.PAIR"
+        const val ACTION_SYMBOL_TEST = "dev.ktmdash.SYMBOL_TEST"
+
+        private fun has(ctx: Context, p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+        fun hasBluetooth(ctx: Context) =
+            has(ctx, Manifest.permission.BLUETOOTH_CONNECT) && has(ctx, Manifest.permission.BLUETOOTH_SCAN)
+
+        fun start(ctx: Context, action: String? = null) =
+            ctx.startForegroundService(Intent(ctx, DashService::class.java).setAction(action))
+    }
+}

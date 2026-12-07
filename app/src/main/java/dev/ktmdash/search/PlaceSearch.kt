@@ -1,0 +1,129 @@
+package dev.ktmdash.search
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.Calendar
+import java.util.UUID
+
+/** One search suggestion. Google gives an id but no coordinates; Geoapify gives coordinates. */
+data class Place(
+    val name: String,
+    val address: String,
+    val googleId: String? = null,
+    val lat: Double? = null,
+    val lon: Double? = null,
+)
+
+/**
+ * Destination autocomplete for India. Google Places first, Geoapify when Google is out of
+ * quota, erroring or slow. The rider never sees which one answered.
+ *
+ * A provider that hits its quota (429, or 403 for billing) sits out until local midnight,
+ * when free allowances reset; one that errors or times out sits out [COOLDOWN_MS].
+ * [http] is the transport, swapped in tests.
+ */
+class PlaceSearch(
+    private val googleKey: String,
+    private val geoapifyKey: String,
+    private val http: (Request) -> Response,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    data class Request(val url: String, val headers: Map<String, String> = emptyMap(), val body: String? = null)
+    data class Response(val code: Int, val body: String)
+
+    private val benchedUntil = mutableMapOf<String, Long>()
+
+    /** Google bills autocomplete per session; one token per destination search. */
+    private var session = UUID.randomUUID().toString()
+
+    /** Call once the rider picks a result, so the next search starts a new billing session. */
+    fun endSession() { session = UUID.randomUUID().toString() }
+
+    fun search(query: String, nearLat: Double? = null, nearLon: Double? = null): List<Place> {
+        if (query.isBlank()) return emptyList()
+        val providers = listOfNotNull(
+            if (googleKey.isNotBlank()) GOOGLE to { google(query, nearLat, nearLon) } else null,
+            if (geoapifyKey.isNotBlank()) GEOAPIFY to { geoapify(query, nearLat, nearLon) } else null,
+        )
+        for ((name, call) in providers) {
+            if (clock() < (benchedUntil[name] ?: 0L)) continue
+            val res = runCatching(call).getOrNull()
+            when {
+                res == null || res.code >= 500 -> benchedUntil[name] = clock() + COOLDOWN_MS
+                res.code == 429 || res.code == 403 -> benchedUntil[name] = nextMidnight()
+                res.code in 200..299 -> return runCatching {
+                    if (name == GOOGLE) parseGoogle(res.body) else parseGeoapify(res.body)
+                }.getOrElse { benchedUntil[name] = clock() + COOLDOWN_MS; null } ?: continue
+                else -> benchedUntil[name] = clock() + COOLDOWN_MS
+            }
+        }
+        return emptyList()
+    }
+
+    private fun google(q: String, lat: Double?, lon: Double?): Response {
+        val body = JSONObject()
+            .put("input", q)
+            .put("includedRegionCodes", JSONArray().put("in"))
+            .put("sessionToken", session)
+        if (lat != null && lon != null) body.put("locationBias", JSONObject().put("circle", JSONObject()
+            .put("center", JSONObject().put("latitude", lat).put("longitude", lon))
+            .put("radius", 50_000.0)))
+        return http(Request(
+            "https://places.googleapis.com/v1/places:autocomplete",
+            mapOf("X-Goog-Api-Key" to googleKey, "Content-Type" to "application/json") + androidHeaders,
+            body.toString(),
+        ))
+    }
+
+    private fun geoapify(q: String, lat: Double?, lon: Double?): Response {
+        val bias = if (lat != null && lon != null) "&bias=proximity:$lon,$lat" else ""
+        return http(Request(
+            "https://api.geoapify.com/v1/geocode/autocomplete?text=${URLEncoder.encode(q, "UTF-8")}" +
+                "&filter=countrycode:in$bias&format=json&limit=8&apiKey=$geoapifyKey",
+        ))
+    }
+
+    /**
+     * Sent with Google calls so a key restricted to this Android app is accepted.
+     * Set by the app at start: package name and signing certificate SHA-1.
+     */
+    var androidHeaders: Map<String, String> = emptyMap()
+
+    private fun nextMidnight(): Long = Calendar.getInstance().apply {
+        timeInMillis = clock(); add(Calendar.DAY_OF_YEAR, 1)
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    companion object {
+        const val GOOGLE = "google"
+        const val GEOAPIFY = "geoapify"
+        const val COOLDOWN_MS = 5 * 60_000L
+        const val TIMEOUT_MS = 2_500
+
+        internal fun parseGoogle(json: String): List<Place> {
+            val arr = JSONObject(json).optJSONArray("suggestions") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val p = arr.getJSONObject(i).optJSONObject("placePrediction") ?: return@mapNotNull null
+                val fmt = p.optJSONObject("structuredFormat")
+                Place(
+                    name = fmt?.optJSONObject("mainText")?.optString("text") ?: p.getJSONObject("text").getString("text"),
+                    address = fmt?.optJSONObject("secondaryText")?.optString("text").orEmpty(),
+                    googleId = p.getString("placeId"),
+                )
+            }
+        }
+
+        internal fun parseGeoapify(json: String): List<Place> {
+            val arr = JSONObject(json).optJSONArray("results") ?: return emptyList()
+            return (0 until arr.length()).map { i ->
+                val r = arr.getJSONObject(i)
+                Place(
+                    name = r.optString("name").ifEmpty { r.optString("address_line1") },
+                    address = r.optString("address_line2"),
+                    lat = r.getDouble("lat"), lon = r.getDouble("lon"),
+                )
+            }
+        }
+    }
+}

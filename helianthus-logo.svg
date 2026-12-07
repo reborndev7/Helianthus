@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-110 -110 220 220" width="512" height="512">
+  <defs>
+    <!-- petal pointing up, tip swept clockwise; lit facet + shaded facet -->
+    <g id="petal">
+      <polygon points="-10,-37 -21,-64 14,-103 0,-36" fill="#FF6A00"/>
+      <polygon points="0,-36 14,-103 20,-60 10,-35" fill="#C24100"/>
+    </g>
+  </defs>
+  <use href="#petal"/>
+  <use href="#petal" transform="rotate(45)"/>
+  <use href="#petal" transform="rotate(90)"/>
+  <use href="#petal" transform="rotate(135)"/>
+  <use href="#petal" transform="rotate(180)"/>
+  <use href="#petal" transform="rotate(225)"/>
+  <use href="#petal" transform="rotate(270)"/>
+  <use href="#petal" transform="rotate(315)"/>
+  <circle r="28.5" fill="#151515" stroke="#FF6A00" stroke-width="3"/>
+  <!-- inner disc split into lit/shaded halves, same light direction as petals -->
+  <path d="M9.9,-9.9 A14,14 0 0 0 -9.9,9.9 Z" fill="#FF6A00"/>
+  <path d="M9.9,-9.9 A14,14 0 0 1 -9.9,9.9 Z" fill="#C24100"/>
+</svg>

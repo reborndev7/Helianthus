@@ -1,0 +1,462 @@
+package dev.ktmdash.ui.screens
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import dev.ktmdash.DashService
+import dev.ktmdash.DashText
+import dev.ktmdash.Live
+import dev.ktmdash.Prefs
+import dev.ktmdash.Sub
+import dev.ktmdash.Tab
+import dev.ktmdash.ble.BccuProtocol.TurnIcon
+import dev.ktmdash.ble.DashFrame
+import dev.ktmdash.ble.DashLink
+import dev.ktmdash.ui.Backdrop
+import dev.ktmdash.ui.C
+import dev.ktmdash.ui.Check
+import dev.ktmdash.ui.CheckRow
+import dev.ktmdash.ui.Chevron
+import dev.ktmdash.ui.Glass
+import dev.ktmdash.ui.GlassColumn
+import dev.ktmdash.ui.GlassRow
+import dev.ktmdash.ui.Hairline
+import dev.ktmdash.ui.Ico
+import dev.ktmdash.ui.Icons
+import dev.ktmdash.ui.OrangeButton
+import dev.ktmdash.ui.Saira
+import dev.ktmdash.ui.SectionLabel
+import dev.ktmdash.ui.T
+import dev.ktmdash.ui.liquidPress
+import dev.ktmdash.ui.orangeGlass
+
+/** Scrolling screen body; bottom room for the floating nav. */
+@Composable
+fun ScreenColumn(gap: Int = 16, content: @Composable ColumnScope.() -> Unit) = Column(
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()
+        .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 108.dp),
+    verticalArrangement = Arrangement.spacedBy(gap.dp),
+    content = content,
+)
+
+/** Bumps every time the activity resumes, so permission state re-reads after Settings. */
+@Composable
+fun resumeTick(): Int {
+    var tick by remember { mutableIntStateOf(0) }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val o = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) tick++ }
+        owner.lifecycle.addObserver(o)
+        onDispose { owner.lifecycle.removeObserver(o) }
+    }
+    return tick
+}
+
+fun linkLabel(s: DashLink.State) = when (s) {
+    DashLink.State.CONNECTED -> "Connected"
+    DashLink.State.HANDSHAKE -> "Pairing"
+    DashLink.State.CONNECTING -> "Connecting"
+    DashLink.State.SCANNING -> "Searching"
+    DashLink.State.IDLE -> "Off"
+}
+
+// ---------------------------------------------------------------- Home
+
+@Composable
+fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    val frame by Live.frame.collectAsState()
+    val link by Live.link.collectAsState()
+    val navigating by Live.navigating.collectAsState()
+    val tick = resumeTick()
+    val listening = remember(tick) { ctx.packageName in NotificationManagerCompat.getEnabledListenerPackages(ctx) }
+    val bluetooth = remember(tick) { DashService.hasBluetooth(ctx) }
+
+    ScreenColumn {
+        Glass(petals, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("On your dash now", style = T.Label, modifier = Modifier.weight(1f))
+                    Text(when {
+                        link != DashLink.State.CONNECTED -> "Not linked"
+                        navigating -> "Guidance"
+                        else -> "Idle"
+                    }, style = T.Sub)
+                }
+                DashPreview(frame)
+                Text("A preview only. This exact text is what the dash shows.", style = T.Sub.copy(color = C.Faint))
+            }
+        }
+
+        OrangeButton("Where to?", leading = { Ico(Icons.Search, C.OnOrange, 22.dp) }) { go(Tab.Navigate) }
+
+        if (!listening || !bluetooth) GlassColumn(petals) {
+            if (!bluetooth) GlassRow("Nearby devices", "Needed to reach the dash", last = listening,
+                onClick = { ctx.startActivity(appSettings(ctx)) }) { Text("Allow", style = T.Body.copy(color = C.OrangeText)) }
+            if (!listening) GlassRow("Notification access", "Needed for turns, messages and calls", last = true,
+                onClick = { ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
+                Text("Allow", style = T.Body.copy(color = C.OrangeText))
+            }
+        }
+
+        GlassColumn(petals) {
+            GlassRow("Dash link", "Encrypted Bluetooth LE, auto-reconnect", onClick = { open(Sub.Pairing) }) {
+                Text(linkLabel(link), style = T.Sub.copy(fontSize = 13.sp, color = C.Soft))
+            }
+            GlassRow("Messages & calls", Prefs.APPS.filterKeys { it in prefs.allowed }.values.joinToString(", ").ifEmpty { "None yet" },
+                onClick = { go(Tab.Messages) }) { Text("${prefs.allowed.size} apps", style = T.Sub.copy(fontSize = 13.sp)) }
+            GlassRow("Handlebar buttons", "UP / DOWN / SET / BACK", last = true, onClick = { go(Tab.Handlebar) }) {
+                Text(if (prefs.buttonsOn) "Music" else "Off", style = T.Sub.copy(fontSize = 13.sp))
+            }
+        }
+    }
+}
+
+fun appSettings(ctx: android.content.Context) =
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", ctx.packageName, null))
+
+/** Solid replica of the dash centre panel: the dash is not glass. */
+@Composable
+fun DashPreview(f: DashFrame) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.DashBlack)
+            .dashedBorder().padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        val saira = T.Body.copy(fontFamily = Saira)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(f.distance.ifEmpty { " " }, style = saira.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp),
+                modifier = Modifier.weight(1f))
+            if (f.remaining.isNotEmpty()) Text(if (f.icon == null) "Trip ${f.remaining}" else f.remaining, style = saira.copy(fontSize = 13.sp, color = C.Icon))
+        }
+        f.icon?.let { Text(maneuverName(it), style = saira.copy(fontSize = 13.sp, color = C.Icon)) }
+        if (f.road.isNotEmpty()) Text(f.road, style = saira.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = C.OrangeText), maxLines = 1)
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (f.info.isNotEmpty()) Text(f.info, style = saira.copy(fontSize = 13.sp, color = C.Icon))
+            if (f.eta.isNotEmpty()) Text("ETA ${f.eta}", style = saira.copy(fontSize = 13.sp, color = C.Icon))
+        }
+    }
+}
+
+private fun Modifier.dashedBorder() = drawWithContent {
+    drawContent()
+    val w = 2.dp.toPx()
+    drawRoundRect(C.Orange, topLeft = Offset(w / 2, w / 2), size = Size(size.width - w, size.height - w),
+        cornerRadius = CornerRadius(12.dp.toPx()),
+        style = Stroke(w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))))
+}
+
+fun maneuverName(i: TurnIcon) = when {
+    i.name.startsWith("RAB_SECT_") -> "Roundabout, exit ${i.name.removePrefix("RAB_SECT_").substringBefore('_')}"
+    else -> i.name.lowercase().replace('_', ' ').replace("quite ", "").replace("light ", "slight ").replace("heavy ", "sharp ")
+        .replaceFirstChar { it.uppercase() }
+}
+
+// ---------------------------------------------------------------- Messages
+
+@Composable
+fun MessagesScreen(petals: Backdrop, go: (Tab) -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    var allowed by remember { mutableStateOf(prefs.allowed) }
+    var senderOnly by remember { mutableStateOf(prefs.senderOnlyMoving) }
+    var latin by remember { mutableStateOf(prefs.latinOnly) }
+    val last by Live.lastMessage.collectAsState()
+    val (sender, text) = last ?: ("Arjun" to "on my way")
+    val banner = DashText.banner(sender, text, 0, senderOnly, latin)
+    val moving = DashText.banner(sender, text, 40, senderOnly, latin)
+
+    ScreenColumn {
+        Glass(petals, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Banner preview", style = T.Label)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(6.dp)).background(C.Banner).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Ico(Icons.Info, C.OnOrange, 16.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(banner, style = T.Body.copy(fontFamily = Saira, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = C.OnOrange))
+                }
+                Text(
+                    "${banner.length} of ${DashText.BANNER_MAX} characters. Longer text is cut." +
+                        if (moving != banner) " Moving: \"$moving\"" else "",
+                    style = T.Sub,
+                )
+            }
+        }
+
+        Column {
+            SectionLabel("Forward from")
+            GlassColumn(petals) {
+                Prefs.APPS.entries.forEachIndexed { i, (pkg, label) ->
+                    CheckRow(label, null, pkg in allowed, last = i == Prefs.APPS.size - 1) { on ->
+                        allowed = if (on) allowed + pkg else allowed - pkg; prefs.allowed = allowed
+                    }
+                }
+            }
+        }
+
+        Column {
+            SectionLabel("While riding")
+            GlassColumn(petals) {
+                CheckRow("Sender only while moving", "Above ${DashText.MOVING_KMH} km/h, when the line would be cut", senderOnly) {
+                    senderOnly = it; prefs.senderOnlyMoving = it
+                }
+                CheckRow("Basic Latin only", "Until the dash font is tested", latin, last = true) { latin = it; prefs.latinOnly = it }
+            }
+        }
+
+        Column {
+            SectionLabel("Calls")
+            Glass(petals, Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row { Text("Caller name on dash", style = T.Body.copy(fontSize = 14.sp), modifier = Modifier.weight(1f)); Text("On", style = T.Body.copy(fontSize = 14.sp, color = C.Soft)) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("SET answers, BACK declines", style = T.Body.copy(fontSize = 14.sp, color = C.Muted), modifier = Modifier.weight(1f))
+                        Text("Buttons", style = T.Body.copy(fontSize = 14.sp, color = C.OrangeText),
+                            modifier = Modifier.liquidPress { go(Tab.Handlebar) }.padding(vertical = 8.dp, horizontal = 4.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Handlebar
+
+@Composable
+fun HandlebarScreen(petals: Backdrop) {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    var on by remember { mutableStateOf(prefs.buttonsOn) }
+    val rows = listOf(
+        Triple("UP", "Next track", "Volume +"),
+        Triple("DOWN", "Previous track", "Volume -"),
+        Triple("SET", "Play / pause", ""),
+        Triple("BACK", "Clear banner", ""),
+    )
+
+    ScreenColumn(18) {
+        Column {
+            SectionLabel("Mode")
+            Glass(petals, Modifier.fillMaxWidth(), corner = 14.dp) {
+                Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for ((label, value) in listOf("Music" to true, "Off" to false)) {
+                        val sel = on == value
+                        Box(
+                            Modifier.weight(1f).heightIn(min = 44.dp)
+                                .liquidPress(role = androidx.compose.ui.semantics.Role.Tab) { on = value; prefs.buttonsOn = value }
+                                .then(if (sel) Modifier.orangeGlass(10.dp) else Modifier),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, style = if (sel) T.Button.copy(fontSize = 14.sp) else T.Body.copy(fontSize = 14.sp, color = C.Soft))
+                        }
+                    }
+                }
+            }
+        }
+
+        Column {
+            SectionLabel("Buttons")
+            GlassColumn(petals) {
+                TableRow("", "Tap", "Double", header = true)
+                rows.forEachIndexed { i, (k, tap, dbl) -> TableRow(k, tap, dbl, last = i == rows.size - 1, dim = !on) }
+            }
+        }
+
+        Glass(petals, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("During a call", style = T.Body.copy(fontWeight = FontWeight.SemiBold))
+                Text("SET answers and BACK declines or hangs up, whatever the mode.", style = T.Body.copy(fontSize = 13.sp, color = C.Muted, lineHeight = 19.sp))
+            }
+        }
+
+        Text("Buttons reach Helianthus only while the dash is linked. The dash's own menu still works as usual.",
+            style = T.Sub.copy(color = C.Faint, lineHeight = 18.sp))
+    }
+}
+
+@Composable
+private fun TableRow(key: String, tap: String, dbl: String, header: Boolean = false, last: Boolean = false, dim: Boolean = false) {
+    Box {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = if (header) 38.dp else 58.dp).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val cell = if (header) T.Label.copy(fontSize = 12.sp) else T.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = if (dim) C.Faint else C.Text)
+            Text(key, style = T.Heading.copy(fontSize = 15.sp, letterSpacing = 0.sp, color = if (dim) C.Faint else C.OrangeText), modifier = Modifier.width(70.dp))
+            Text(tap, style = cell, modifier = Modifier.weight(1f))
+            Text(dbl.ifEmpty { if (header) "" else "-" }, style = if (header) cell else cell.copy(color = if (dim) C.Faint else C.Soft), modifier = Modifier.weight(1f))
+        }
+        if (!last) Hairline(Modifier.align(Alignment.BottomCenter))
+    }
+}
+
+// ---------------------------------------------------------------- Pairing
+
+@Composable
+fun PairingScreen(petals: Backdrop) {
+    val ctx = LocalContext.current
+    val link by Live.link.collectAsState()
+    val bike by Live.bike.collectAsState()
+    val steps = listOf(
+        "On the dash" to "Ignition on, then Settings > Connectivity > Bluetooth > Phone pairing > New Pairing",
+        "Scan here" to "Pick your bike, usually named KTM followed by digits",
+        "Confirm on both" to "Accept the Android prompt, then confirm on the dash",
+    )
+
+    ScreenColumn {
+        Glass(petals, Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Duke 250 - 2025", style = T.Heading)
+                    Text(if (bike != null) "$bike - keys stored on phone" else "No bike yet", style = T.Sub)
+                }
+                Text(if (link == DashLink.State.CONNECTED) "Linked" else linkLabel(link), style = T.Body.copy(fontSize = 13.sp, color = C.Soft))
+            }
+        }
+
+        Column {
+            SectionLabel("Pair a bike")
+            GlassColumn(petals) {
+                steps.forEachIndexed { i, (title, body) ->
+                    Box {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                            Text("${i + 1}", style = T.Body.copy(fontFamily = Saira, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = C.OrangeText),
+                                modifier = Modifier.width(32.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(title, style = T.Body)
+                                Text(body, style = T.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = C.Muted, lineHeight = 19.sp))
+                            }
+                        }
+                        if (i < steps.size - 1) Hairline(Modifier.align(Alignment.BottomCenter))
+                    }
+                }
+            }
+        }
+
+        OrangeButton("Scan for bike") {
+            if (DashService.hasBluetooth(ctx)) DashService.start(ctx, DashService.ACTION_PAIR)
+            else ctx.startActivity(appSettings(ctx))
+        }
+
+        GlassColumn(petals) {
+            GlassRow("Dash symbol test", "Send every arrow and slot to check layout", minHeight = 60.dp,
+                onClick = { DashService.start(ctx, DashService.ACTION_SYMBOL_TEST) }) { Chevron() }
+            GlassRow("Connection log", "Export for debugging", last = true, minHeight = 60.dp, onClick = {
+                ctx.startActivity(Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, Live.logText().ifEmpty { "No log yet." }),
+                    "Connection log",
+                ))
+            }) { Chevron() }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Settings
+
+@Composable
+fun SettingsScreen(petals: Backdrop, open: (Sub) -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    var name by remember { mutableStateOf(prefs.name) }
+    var greet by remember { mutableStateOf(prefs.greet) }
+    var clock by remember { mutableStateOf(prefs.clock) }
+    var playing by remember { mutableStateOf(prefs.nowPlaying) }
+    var emotes by remember { mutableStateOf(prefs.emotes) }
+
+    ScreenColumn(18) {
+        Column {
+            SectionLabel("Your name on the dash")
+            GlassField(petals, name, "Rider") { name = it.take(16); prefs.name = name }
+        }
+        Column {
+            SectionLabel("Idle screen, when no route is running")
+            GlassColumn(petals) {
+                CheckRow("Greeting on connect", "\"${DashText.greeting(19, name)}\" for 5 s", greet) { greet = it; prefs.greet = it }
+                CheckRow("Clock and trip", "Trip distance from phone GPS", clock) { clock = it; prefs.clock = it }
+                CheckRow("Now playing", "Track and artist", playing) { playing = it; prefs.nowPlaying = it }
+                CheckRow("Emotes", "(^_^) normally, \\m/ after 100 km", emotes, last = true) { emotes = it; prefs.emotes = it }
+            }
+        }
+        GlassColumn(petals) {
+            GlassRow("Bike and pairing", minHeight = 54.dp, onClick = { open(Sub.Pairing) }) { Chevron() }
+            GlassRow("Open-source licences", minHeight = 54.dp, last = true, onClick = { open(Sub.Licences) }) { Chevron() }
+        }
+    }
+}
+
+@Composable
+fun GlassField(petals: Backdrop, value: String, placeholder: String, onChange: (String) -> Unit) {
+    Glass(petals, Modifier.fillMaxWidth().border(1.dp, C.Field, RoundedCornerShape(14.dp)), corner = 14.dp) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) Text(placeholder, style = T.Body.copy(fontSize = 16.sp, color = C.Faint))
+            BasicTextField(value, onChange, singleLine = true, textStyle = T.Body.copy(fontSize = 16.sp),
+                cursorBrush = SolidColor(C.Orange), modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Licences
+
+@Composable
+fun LicencesScreen(petals: Backdrop) {
+    val ctx = LocalContext.current
+    val text = remember { ctx.assets.open("licenses/KTM-Nav-GEN3.txt").bufferedReader().use { it.readText() } }
+    ScreenColumn {
+        Glass(petals, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("KTM-Nav-GEN3", style = T.Body.copy(fontWeight = FontWeight.SemiBold))
+                Text("Dash protocol and navigation parsing are adapted from this project.", style = T.Sub)
+                Text(text, style = T.Body.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal, color = C.Muted, lineHeight = 17.sp))
+            }
+        }
+    }
+}

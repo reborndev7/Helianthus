@@ -1,0 +1,31 @@
+package dev.ktmdash
+
+import dev.ktmdash.ble.DashFrame
+import dev.ktmdash.ble.DashLink
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Live state the service publishes and the screens read. Main thread writes. */
+object Live {
+    val link = MutableStateFlow(DashLink.State.IDLE)
+    val bike = MutableStateFlow<String?>(null)
+    /** Exactly what the dash centre panel shows now. */
+    val frame = MutableStateFlow(DashFrame())
+    val navigating = MutableStateFlow(false)
+    val speedKmh = MutableStateFlow(0)
+    val tripKm = MutableStateFlow(0)
+    val lastMessage = MutableStateFlow<Pair<String, String>?>(null)
+
+    private val lines = ArrayDeque<String>()
+    private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    /** Connection log for the Pairing screen's export; last 300 lines, memory only. */
+    @Synchronized fun log(s: String) {
+        lines.addLast("${time.format(Date())} $s")
+        while (lines.size > 300) lines.removeFirst()
+    }
+
+    @Synchronized fun logText() = lines.joinToString("\n")
+}
