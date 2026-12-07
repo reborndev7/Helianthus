@@ -70,4 +70,26 @@ class PlaceSearchTest {
         assertTrue(s.search("x").isNotEmpty())
         assertTrue(calls.single().contains("geoapify"))
     }
+
+    @Test fun emptyGoogleAsksTheNext() {
+        val s = search { PlaceSearch.Response(200, """{"suggestions":[]}""") }
+        assertEquals("Nandi Hills", s.search("sunny woods").single().name)
+        assertEquals(listOf("google", "geoapify"), calls)
+    }
+
+    @Test fun nearbyMergesGoogleAndOsm() {
+        val nearby = """{"places":[{"id":"p1","displayName":{"text":"Sunny Woods"},"formattedAddress":"Sarjapur Rd, Bengaluru",
+            "location":{"latitude":12.9,"longitude":77.6}}]}"""
+        val geocode = """{"results":[{"place_id":"g1","formatted_address":"Sunny Woods, Sarjapur Rd, Bengaluru",
+            "address_components":[{"long_name":"Sunny Woods","types":["premise"]}],"geometry":{"location":{"lat":12.9,"lng":77.6}}},
+            {"place_id":"g2","formatted_address":"12, 3rd Cross, Bengaluru","address_components":[],"geometry":{"location":{"lat":12.9,"lng":77.6}}}]}"""
+        val s = PlaceSearch("g", "", http = { req ->
+            when {
+                req.url.contains("searchNearby") -> PlaceSearch.Response(200, nearby)
+                req.url.contains("geocode/json") -> PlaceSearch.Response(200, geocode)
+                else -> PlaceSearch.Response(200, photonOk)
+            }
+        })
+        assertEquals(listOf("Sunny Woods", "12, 3rd Cross", "Nandi Hills Road"), s.nearby(12.9, 77.6).map { it.name })
+    }
 }

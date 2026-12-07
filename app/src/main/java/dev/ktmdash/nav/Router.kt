@@ -12,7 +12,8 @@ data class LatLon(val lat: Double, val lon: Double)
 /** One turn: what to show, the words for the directions list, and where on [Route.points] it happens. */
 data class Step(val icon: TurnIcon, val instruction: String, val road: String, val distanceM: Double, val pointIndex: Int)
 
-data class Route(val points: List<LatLon>, val steps: List<Step>, val distanceM: Double, val durationS: Double)
+/** [trafficDelayS]: how much longer than on an empty road (Google only; null when unknown). */
+data class Route(val points: List<LatLon>, val steps: List<Step>, val distanceM: Double, val durationS: Double, val trafficDelayS: Double? = null)
 
 /**
  * Turn-by-turn routes, inside the app. Google Routes first when a key is set, then Valhalla
@@ -60,11 +61,12 @@ class Router(
         fun wp(p: LatLon) = JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", p.lat).put("longitude", p.lon)))
         val body = JSONObject().put("origin", wp(from)).put("destination", wp(to))
             .put("travelMode", if (twoWheeler) "TWO_WHEELER" else "DRIVE").put("languageCode", "en-IN").put("units", "METRIC")
+            .put("routingPreference", "TRAFFIC_AWARE")
         return http(Request(
             "https://routes.googleapis.com/directions/v2:computeRoutes",
             mapOf(
                 "X-Goog-Api-Key" to googleKey, "Content-Type" to "application/json",
-                "X-Goog-FieldMask" to "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline," +
+                "X-Goog-FieldMask" to "routes.distanceMeters,routes.duration,routes.staticDuration,routes.polyline.encodedPolyline," +
                     "routes.legs.steps.distanceMeters,routes.legs.steps.startLocation,routes.legs.steps.navigationInstruction",
             ) + androidHeaders,
             body.toString(), TIMEOUT_MS,
@@ -206,7 +208,8 @@ class Router(
             }
             if (points.isNotEmpty()) steps += Step(TurnIcon.END, "Arrive", "", 0.0, points.size - 1)
             val secs = r.optString("duration").removeSuffix("s").toDoubleOrNull() ?: 0.0
-            return Route(points, steps, r.optDouble("distanceMeters", 0.0), secs)
+            val empty = r.optString("staticDuration").removeSuffix("s").toDoubleOrNull()
+            return Route(points, steps, r.optDouble("distanceMeters", 0.0), secs, empty?.let { (secs - it).coerceAtLeast(0.0) })
         }
 
         private val ROAD = Regex("""\b(?:onto|toward|towards|on)\s+(.+)""")

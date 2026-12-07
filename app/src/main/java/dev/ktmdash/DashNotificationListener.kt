@@ -15,23 +15,31 @@ class DashNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val n = sbn.notification ?: return
         val x = n.extras
-        val title = x.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val title = (x.getCharSequence(Notification.EXTRA_TITLE) ?: x.getCharSequence(Notification.EXTRA_TITLE_BIG))?.toString()?.trim().orEmpty()
         val text = x.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        if (title.isEmpty() && text.isEmpty()) return
 
-        if (n.category == Notification.CATEGORY_CALL) {
-            // ponytail: needs the dialer's CallStyle extras (Android 12+ Phone app). A dialer
-            // without them shows the name but the buttons can't answer; add TelecomManager then.
+        // Calls first: a CallStyle notification (WhatsApp, Teams, newer dialers) often has no
+        // title or text at all, only the caller as a Person.
+        if (isCall(sbn, title, text)) {
+            callKey = sbn.key
             val incoming = x.getInt(Notification.EXTRA_CALL_TYPE) == Notification.CallStyle.CALL_TYPE_INCOMING
             val person = x.parcel<android.app.Person>(Notification.EXTRA_CALL_PERSON)
-            service()?.onCall(DashService.Call(
-                name = person?.name?.toString() ?: title,
-                answer = if (incoming) x.parcel<android.app.PendingIntent>(Notification.EXTRA_ANSWER_INTENT) else null,
+            @Suppress("DEPRECATION")
+            val people = (x.getParcelableArrayList<android.app.Person>(Notification.EXTRA_PEOPLE_LIST) ?: arrayListOf())
+                .mapNotNull { it.name?.toString() }
+            val (answerAt, endAt) = CallText.actions(n.actions.orEmpty().map { it.title?.toString() })
+            val ringing = incoming || (n.fullScreenIntent != null && answerAt != null)
+            onCall(DashService.Call(
+                name = CallText.callerName(title, text, person?.name?.toString(), people, appLabel(sbn.packageName)),
+                answer = if (ringing) x.parcel<android.app.PendingIntent>(Notification.EXTRA_ANSWER_INTENT)
+                    ?: answerAt?.let { n.actions[it].actionIntent } else null,
                 end = x.parcel<android.app.PendingIntent>(Notification.EXTRA_DECLINE_INTENT)
-                    ?: x.parcel<android.app.PendingIntent>(Notification.EXTRA_HANG_UP_INTENT),
+                    ?: x.parcel<android.app.PendingIntent>(Notification.EXTRA_HANG_UP_INTENT)
+                    ?: endAt?.let { n.actions[it].actionIntent },
             ))
             return
         }
+        if (title.isEmpty() && text.isEmpty()) return
 
         if (isGuidance(sbn)) {
             val frame = NavParse.frame(
@@ -48,12 +56,48 @@ class DashNotificationListener : NotificationListenerService() {
         if (sbn.packageName !in prefs.allowed) return
         // Group summaries carry "3 new messages", not the message.
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        countUnread()
         service()?.onMessage(title.ifEmpty { Prefs.APPS[sbn.packageName] ?: "Message" }, text)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        if (sbn.notification?.category == Notification.CATEGORY_CALL) DashService.instance?.onCall(null)
-        else if (isGuidance(sbn)) DashService.instance?.onNav(null)
+        if (sbn.key == callKey || sbn.notification?.category == Notification.CATEGORY_CALL) {
+            if (sbn.key == callKey) callKey = null
+            DashService.pendingCall = null
+            DashService.instance?.onCall(null)
+        } else if (isGuidance(sbn)) DashService.instance?.onNav(null)
+        else if (sbn.packageName in Prefs(this).allowed) countUnread()
+    }
+
+    override fun onListenerConnected() = countUnread()
+
+    /** Messages still in the shade from the apps the rider forwards: the dash's "unread" count. */
+    private fun countUnread() {
+        val allowed = Prefs(this).allowed
+        Live.unread.value = runCatching {
+            activeNotifications.count { s ->
+                s.packageName in allowed && s.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 &&
+                    s.notification.category != Notification.CATEGORY_CALL
+            }
+        }.getOrDefault(Live.unread.value)
+    }
+
+    private fun isCall(sbn: StatusBarNotification, title: String, text: String): Boolean {
+        val n = sbn.notification
+        if (n.category == Notification.CATEGORY_CALL) return true
+        if (n.extras.containsKey(Notification.EXTRA_CALL_PERSON)) return true
+        // WhatsApp and Teams don't always tag the category; a call is ongoing or rings full screen.
+        return sbn.packageName in CallText.VOIP_APPS && (sbn.isOngoing || n.fullScreenIntent != null) &&
+            CallText.looksLikeCall(title, text)
+    }
+
+    private fun appLabel(pkg: String): String? = Prefs.APPS[pkg] ?: runCatching {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    }.getOrNull()
+
+    /** Hands the call to the service, or keeps it for the service to pick up as it starts. */
+    private fun onCall(c: DashService.Call) {
+        DashService.instance?.onCall(c) ?: run { DashService.pendingCall = c; DashService.start(this) }
     }
 
     // Maps doesn't always tag CATEGORY_NAVIGATION; ongoing is the reliable signal.
@@ -68,6 +112,8 @@ class DashNotificationListener : NotificationListenerService() {
     private inline fun <reified T> android.os.Bundle.parcel(key: String): T? = get(key) as? T
 
     companion object {
+        /** The notification of the call on the dash now, so its removal clears the banner. */
+        private var callKey: String? = null
         val NAV_APPS = setOf("com.google.android.apps.maps", "net.osmand", "net.osmand.plus")
     }
 }

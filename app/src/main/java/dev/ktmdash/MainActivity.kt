@@ -117,7 +117,15 @@ enum class Sub(val title: String) { Pairing("Bike & pairing"), Layout("Dash layo
 fun App() {
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
     var sub by rememberSaveable { mutableStateOf<Sub?>(null) }
-    BackHandler(sub != null || tab != Tab.Home) { if (sub != null) sub = null else tab = Tab.Home }
+    val mapFull by Live.mapFullscreen.collectAsState()
+    val immersive = mapFull && tab == Tab.Navigate && sub == null
+    BackHandler(sub != null || tab != Tab.Home || immersive) {
+        when {
+            immersive -> Live.mapFullscreen.value = false
+            sub != null -> sub = null
+            else -> tab = Tab.Home
+        }
+    }
 
     val petals = rememberBackdrop()
     val scene = rememberBackdrop()
@@ -127,8 +135,9 @@ fun App() {
     Box(Modifier.fillMaxSize().background(C.Bg)) {
         Box(Modifier.fillMaxSize().backdropSource(scene)) {
             PetalBackdrop(Modifier.backdropSource(petals))
-            Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                Header(sub?.title ?: tab.title, petals) { sub = Sub.Pairing }
+            Column(Modifier.fillMaxSize().then(if (immersive) Modifier else Modifier.statusBarsPadding())) {
+                // Full-screen map: no title bar or tab bar, Back or the map button brings them back.
+                androidx.compose.animation.AnimatedVisibility(!immersive) { Header(sub?.title ?: tab.title, petals) { sub = Sub.Pairing } }
                 AnimatedContent(
                     sub to tab,
                     transitionSpec = { fadeIn(tween(if (reduced) 200 else 220, easing = Ease)) togetherWith fadeOut(tween(120)) },
@@ -151,7 +160,10 @@ fun App() {
                 }
             }
         }
-        NavPill(tab, scene, Modifier.align(Alignment.BottomCenter)) { tab = it; sub = null }
+        androidx.compose.animation.AnimatedVisibility(!immersive, Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn(tween(200)), exit = fadeOut(tween(150))) {
+            NavPill(tab, scene, Modifier) { tab = it; sub = null }
+        }
     }
 }
 
@@ -256,6 +268,7 @@ private fun androidx.compose.ui.graphics.GraphicsLayerScope.iconMove(tab: Tab, p
             p < .7f -> { val k = (p - .35f) / .35f; scaleX = .8f + .26f * k; scaleY = 1.1f - .14f * k }
             else -> { val k = (p - .7f) / .3f; scaleX = 1.06f - .06f * k; scaleY = .96f + .04f * k }
         }
-        Tab.Settings -> rotationZ = if (p < 1f) 120 * p else 0f
+        // Spin about the gear's own centre: the shared origin sits lower and would swing it down.
+        Tab.Settings -> { transformOrigin = TransformOrigin.Center; rotationZ = if (p < 1f) 120 * p else 0f }
     }
 }

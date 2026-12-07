@@ -21,9 +21,18 @@ object DashText {
     /** What an idle-card slot can show. */
     enum class Item(val label: String) {
         OFF("Nothing"), CLOCK("Clock"), DATE("Date"), TRIP("Trip distance"), SPEED("Speed"),
-        BATTERY("Phone battery"), RIDER("Greeting, then music, then name"), NAME("Your name"),
-        MUSIC("Now playing"), EMOTE("Emote"),
+        BATTERY("Phone battery"), MESSAGES("Unread messages"), RIDER("Greeting, then music, then name"), NAME("Your name"),
+        MUSIC("Now playing"), SONG("Song title"), ARTIST("Artist"), EMOTE("Emote"),
     }
+
+    /**
+     * Emotes the dash can draw. Its font has plain keyboard characters only (emoji arrive as
+     * "?"), so these are text faces. All fit the 8-character ETA and Remaining slots.
+     */
+    val EMOTES = listOf("(^_^)", "\\m/", "\\o/", "(-_-)", "<3", ":)", ";)", "B-)", "(o_O)", ">:)", "^_^v", "(>_<)")
+
+    /** True when [s] has characters the dash can't draw (emoji, accents) while Latin-only is on. */
+    fun hasUndrawable(s: String) = s.any { it.code !in 32..126 }
 
     /** The canvas layout: clock, trip, greeting line, spare, emote. */
     val DEFAULT_LAYOUT = mapOf(
@@ -39,7 +48,11 @@ object DashText {
         val tripKm: Int = 0,
         val speedKmh: Int = 0,
         val batteryPct: Int? = null,
+        val unread: Int = 0,
         val track: String? = null,
+        /** The playing song split in two; [track] is "title - artist". */
+        val title: String? = null,
+        val artist: String? = null,
         val greet: Boolean = true,
         val latinOnly: Boolean = true,
         val layout: Map<Slot, Item> = DEFAULT_LAYOUT,
@@ -73,20 +86,38 @@ object DashText {
             Item.TRIP -> labelled("Trip", "${i.tripKm} km")
             Item.SPEED -> "${i.speedKmh} km/h"
             Item.BATTERY -> i.batteryPct?.let { labelled("Phone", "$it%") }.orEmpty()
+            Item.MESSAGES -> unread(i.unread, max)
             Item.RIDER -> when {
                 i.greet && i.sinceLinkMs < GREET_WINDOW_MS -> greeting(i.hour, name)
+                // Another slot already has the song: this one carries the artist instead of repeating it.
+                splitMusic(i) && !i.artist.isNullOrBlank() -> i.artist
                 !i.track.isNullOrBlank() -> i.track
                 else -> name
             }
             Item.NAME -> name
-            Item.MUSIC -> i.track.orEmpty()
+            Item.MUSIC -> (if (splitMusic(i)) i.title?.ifBlank { null } else null) ?: i.track.orEmpty()
+            Item.SONG -> i.title?.ifBlank { null } ?: i.track.orEmpty()
+            Item.ARTIST -> i.artist.orEmpty()
             Item.EMOTE -> i.emote.trim().ifEmpty { emote(i.tripKm) }
         }
     }
 
-    /** The idle card: each slot filled from the rider's layout. */
+    /** Song in one slot and the greeting line (or Artist) in another: title above, artist below, never twice. */
+    private fun splitMusic(i: Idle): Boolean {
+        val items = i.layout.values
+        return (Item.MUSIC in items || Item.SONG in items) && (Item.RIDER in items || Item.ARTIST in items)
+    }
+
+    /** Exactly what the dash keeps of [text] in a [max]-character slot (its own "..." cut). */
+    fun fit(text: String, max: Int): String = when {
+        text.length <= max -> text
+        max <= 3 -> text.take(max)
+        else -> text.take(max - 3) + "..."
+    }
+
+    /** The idle card: each slot filled from the rider's layout, cut the way the dash cuts it. */
     fun idle(i: Idle): DashFrame = DashFrame.of(
-        Slot.entries.associateWith { slot -> sanitize(value(i.layout[slot] ?: Item.OFF, i, slot.max), i.latinOnly) },
+        Slot.entries.associateWith { slot -> fit(sanitize(value(i.layout[slot] ?: Item.OFF, i, slot.max), i.latinOnly), slot.max) },
         // The dash draws the centre text only while a turn icon shows (field-tested in KTM-Nav-GEN3).
         icon = i.icon,
         dim = i.dim,
@@ -99,17 +130,57 @@ object DashText {
             val (exit, side) = n.removePrefix("RAB_SECT_").split('_')
             return "Roundabout exit $exit, ${if (side == "LH") "left-hand" else "right-hand"}"
         }
-        return n.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+        return ICON_NAMES[i] ?: NavParse.label(i)
+    }
+
+    private val ICON_NAMES = mapOf(
+        BccuProtocol.TurnIcon.QUITE_RIGHT to "Turn right", BccuProtocol.TurnIcon.QUITE_LEFT to "Turn left",
+        BccuProtocol.TurnIcon.LIGHT_RIGHT to "Slight right", BccuProtocol.TurnIcon.LIGHT_LEFT to "Slight left",
+        BccuProtocol.TurnIcon.HEAVY_RIGHT to "Sharp right", BccuProtocol.TurnIcon.HEAVY_LEFT to "Sharp left",
+        BccuProtocol.TurnIcon.UTURN_RIGHT to "U-turn right", BccuProtocol.TurnIcon.UTURN_LEFT to "U-turn left",
+        BccuProtocol.TurnIcon.ENTER_HIGHWAY_RIGHT_LANE to "Join highway, right", BccuProtocol.TurnIcon.ENTER_HIGHWAY_LEFT_LANE to "Join highway, left",
+        BccuProtocol.TurnIcon.LEAVE_HIGHWAY_RIGHT_LANE to "Exit highway, right", BccuProtocol.TurnIcon.LEAVE_HIGHWAY_LEFT_LANE to "Exit highway, left",
+        BccuProtocol.TurnIcon.HIGHWAY_KEEP_RIGHT to "Highway, keep right", BccuProtocol.TurnIcon.HIGHWAY_KEEP_LEFT to "Highway, keep left",
+        BccuProtocol.TurnIcon.PASS_STATION to "Waypoint", BccuProtocol.TurnIcon.HEAD_TO to "Head to",
+        BccuProtocol.TurnIcon.CHANGE_LINE to "Change line", BccuProtocol.TurnIcon.START to "Start", BccuProtocol.TurnIcon.END to "Destination",
+    )
+
+    /** "3 unread" or, in a narrow slot, "3 msgs"; empty when there are none. */
+    fun unread(n: Int, max: Int = 16): String = when {
+        n <= 0 -> ""
+        "$n unread".length <= max -> "$n unread"
+        else -> "$n msgs".take(max)
+    }
+
+    /** Traffic on the route as Google times it against an empty road; null when unknown. */
+    fun traffic(delayS: Double?): String? = when {
+        delayS == null -> null
+        delayS < 120 -> "Traffic clear"
+        else -> "Traffic +${(delayS / 60).toInt()} min"
     }
 
     /** During guidance, what the Info slot shows. */
-    enum class Guidance(val label: String) { MANEUVER("Turn, in words"), MUSIC("Now playing"), OFF("Nothing") }
+    enum class Guidance(val label: String) {
+        MANEUVER("Turn, in words"), TRAFFIC("Traffic, then the turn"), MUSIC("Now playing"), BATTERY("Phone battery"),
+        MESSAGES("Unread messages"), CLOCK("Clock"), OFF("Nothing"),
+    }
+
+    /** Phone details a guidance frame can carry in its Info slot. */
+    data class Phone(val batteryPct: Int? = null, val unread: Int = 0, val clock: String = "", val trafficDelayS: Double? = null)
 
     /** A guidance frame as the rider set it up: Info content, and whether ETA and remaining show. */
-    fun guided(f: DashFrame, info: Guidance, showEta: Boolean, showRemaining: Boolean, track: String?, latinOnly: Boolean) = f.copy(
+    fun guided(
+        f: DashFrame, info: Guidance, showEta: Boolean, showRemaining: Boolean, track: String?, latinOnly: Boolean,
+        phone: Phone = Phone(),
+    ) = f.copy(
         info = when (info) {
             Guidance.MANEUVER -> f.icon?.let(NavParse::label).orEmpty()
+            // Traffic needs an in-app route with Google; Maps guidance doesn't say, so the turn shows.
+            Guidance.TRAFFIC -> traffic(phone.trafficDelayS) ?: f.icon?.let(NavParse::label).orEmpty()
             Guidance.MUSIC -> sanitize(track.orEmpty(), latinOnly)
+            Guidance.BATTERY -> phone.batteryPct?.let { "Phone $it%" }.orEmpty()
+            Guidance.MESSAGES -> unread(phone.unread)
+            Guidance.CLOCK -> phone.clock
             Guidance.OFF -> ""
         },
         eta = if (showEta) f.eta else "",

@@ -80,6 +80,9 @@ import dev.ktmdash.ui.OrangeButton
 import dev.ktmdash.ui.Saira
 import dev.ktmdash.ui.SectionLabel
 import dev.ktmdash.ui.T
+import dev.ktmdash.ui.TurnGlyph
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import dev.ktmdash.ui.liquidPress
 import dev.ktmdash.ui.orangeGlass
 
@@ -138,7 +141,7 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
                         else -> "Idle"
                     }, style = T.Sub)
                 }
-                DashPreview(frame)
+                DashPreview(frame, guidance = navigating)
                 Text("A preview only. This exact text is what the dash shows.", style = T.Sub.copy(color = C.Faint))
             }
         }
@@ -173,16 +176,46 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
     }
 }
 
-/** A newer build is on the release page: what changed, and a download button. */
+/** A newer build is on the release page: what changed, and one tap to download and install it here. */
 @Composable
 fun UpdateCard(petals: Backdrop, u: Updater.Update) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var progress by remember { mutableStateOf(-1f) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val downloading = progress >= 0f
     Glass(petals, Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Update ready, build ${u.versionCode - 200}", style = T.Body.copy(fontWeight = FontWeight.SemiBold))
             if (u.notes.isNotEmpty()) Text(u.notes, style = T.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = C.Muted, lineHeight = 19.sp))
-            OrangeButton("Download and install") {
-                ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u.apk)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (downloading) Canvas(Modifier.fillMaxWidth().heightIn(min = 4.dp, max = 4.dp)) {
+                drawRoundRect(C.Line, cornerRadius = CornerRadius(2.dp.toPx()))
+                drawRoundRect(C.Orange, size = Size(size.width * progress.coerceIn(0f, 1f), size.height), cornerRadius = CornerRadius(2.dp.toPx()))
+            }
+            problem?.let { Text(it, style = T.Sub.copy(color = C.OrangeText)) }
+            OrangeButton(
+                when {
+                    downloading -> "Downloading ${(progress * 100).toInt()}%"
+                    problem != null -> "Try again"
+                    else -> "Download and install"
+                },
+                enabled = !downloading,
+            ) {
+                problem = null; progress = 0f
+                scope.launch {
+                    // Whatever happens, the card comes back to a usable state.
+                    try {
+                        val app = ctx.applicationContext
+                        val err = withContext(Dispatchers.IO) { Updater.download(app, u.apk) { p -> scope.launch { progress = p } } }
+                        problem = when {
+                            err != null -> "Download failed: $err."
+                            !Updater.install(app) -> "Allow Helianthus to install updates, then tap Try again."
+                            else -> null
+                        }
+                    } catch (e: Exception) {
+                        problem = "Update failed: ${e.message ?: "unknown error"}."
+                    } finally { progress = -1f }
+                }
             }
         }
     }
@@ -193,7 +226,7 @@ fun appSettings(ctx: android.content.Context) =
 
 /** Solid replica of the dash centre panel: the dash is not glass. */
 @Composable
-fun DashPreview(f: DashFrame) {
+fun DashPreview(f: DashFrame, guidance: Boolean = false) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.DashBlack)
             .dashedBorder().padding(horizontal = 16.dp, vertical = 14.dp),
@@ -201,16 +234,20 @@ fun DashPreview(f: DashFrame) {
     ) {
         val saira = T.Body.copy(fontFamily = Saira)
         fun a(slot: Slot) = if (slot in f.dim) .5f else 1f
-        f.icon?.let { Text("Icon: ${DashText.iconName(it)}", style = T.Sub.copy(fontSize = 11.sp, color = C.Faint)) }
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(f.distance.ifEmpty { " " }, style = saira.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp),
-                modifier = Modifier.weight(1f).alpha(a(Slot.DISTANCE)))
-            if (f.info.isNotEmpty()) Text(f.info, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.alpha(a(Slot.INFO)))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            f.icon?.let { TurnGlyph(it, C.Text, 52.dp, Modifier.semantics { contentDescription = DashText.iconName(it) }); Spacer(Modifier.width(14.dp)) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(f.distance.ifEmpty { " " }, style = saira.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp),
+                        maxLines = 2, modifier = Modifier.weight(1f).alpha(a(Slot.DISTANCE)))
+                    if (f.info.isNotEmpty()) Text(f.info, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.padding(start = 8.dp).alpha(a(Slot.INFO)))
+                }
+                if (f.road.isNotEmpty()) Text(f.road, style = saira.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = C.OrangeText),
+                    maxLines = 1, modifier = Modifier.alpha(a(Slot.ROAD)))
+            }
         }
-        if (f.road.isNotEmpty()) Text(f.road, style = saira.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = C.OrangeText),
-            maxLines = 1, modifier = Modifier.alpha(a(Slot.ROAD)))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (f.eta.isNotEmpty()) Text(if (f.icon != null) "ETA ${f.eta}" else f.eta, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.alpha(a(Slot.ETA)))
+            if (f.eta.isNotEmpty()) Text(if (guidance) "ETA ${f.eta}" else f.eta, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.alpha(a(Slot.ETA)))
             if (f.remaining.isNotEmpty()) Text(f.remaining, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.alpha(a(Slot.REMAINING)))
         }
     }
@@ -284,6 +321,7 @@ fun MessagesScreen(petals: Backdrop, go: (Tab) -> Unit) {
             Glass(petals, Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row { Text("Caller name on dash", style = T.Body.copy(fontSize = 14.sp), modifier = Modifier.weight(1f)); Text("On", style = T.Body.copy(fontSize = 14.sp, color = C.Soft)) }
+                    Text("Phone, WhatsApp and Teams calls, whichever app rings.", style = T.Body.copy(fontSize = 14.sp, color = C.Muted))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("SET answers, BACK declines", style = T.Body.copy(fontSize = 14.sp, color = C.Muted), modifier = Modifier.weight(1f))
                         Text("Buttons", style = T.Body.copy(fontSize = 14.sp, color = C.OrangeText),

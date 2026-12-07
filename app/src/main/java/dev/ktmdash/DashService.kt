@@ -60,6 +60,7 @@ class DashService : Service() {
     private var lastTap: HandlebarButton? = null
     private var symbolTest: Job? = null
     private var track: String? = null
+    private var song: Pair<String?, String?>? = null
     private var lastFix: Location? = null
     private var tripMeters = 0.0
 
@@ -75,12 +76,16 @@ class DashService : Service() {
         instance = this
         startLink()
         if (gps) startGps()
+        pendingCall?.let { pendingCall = null; onCall(it) }
 
         // Once a second: expire the banner, refresh the idle card (clock, greeting, track).
         scope.launch {
             while (true) {
                 if (bannerUntil != 0L && now() > bannerUntil) { bannerUntil = 0L; link?.banner("") }
-                track = if (wantsTrack()) nowPlaying() else null
+                song = if (wantsTrack()) nowPlaying() else null
+                track = song?.let { (t, a) -> listOfNotNull(t, a).joinToString(" - ").ifEmpty { null } }
+                // Fresh traffic and ETA on a long ride: quietly re-route from here every few minutes.
+                if (guide != null && routing?.isActive != true && now() - lastRouteAt > TRAFFIC_REFRESH_MS) dest?.let { route(it, quiet = true) }
                 if (symbolTest == null) show(nav?.let(::guided) ?: idleFrame())
                 delay(1_000)
             }
@@ -165,16 +170,17 @@ class DashService : Service() {
     }
 
     /** Fetch a route from where the rider is to [to]; also used to reroute. */
-    private fun route(to: LatLon) {
+    private fun route(to: LatLon, quiet: Boolean = false) {
         dest = to
         if (routing?.isActive == true) return
         lastRouteAt = now()
-        Live.routeNote.value = "Finding a route"
+        if (!quiet) Live.routeNote.value = "Finding a route"
         routing = scope.launch {
             val from = Live.here.value ?: lastKnown()
             val r = from?.let { withContext(Dispatchers.IO) { router.route(it, to, prefs.twoWheeler, prefs.leftHandRoundabouts) } }
             if (dest != to) return@launch // ended meanwhile
             if (r == null) {
+                if (quiet && guide != null) return@launch // keep riding the old route
                 Live.routeNote.value = if (from == null) "Waiting for GPS" else "No route found. Check the connection."
                 if (guide == null) endRoute()
                 return@launch
@@ -204,7 +210,7 @@ class DashService : Service() {
             }
             s.offRoute && now() - lastRouteAt > REROUTE_MS -> {
                 banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
-                dest?.let(::route)
+                dest?.let { route(it) }
             }
             else -> setNav(s.frame)
         }
@@ -217,11 +223,17 @@ class DashService : Service() {
             ?.let { LatLon(it.latitude, it.longitude) }
     }.getOrNull()
 
-    private fun guided(f: DashFrame) =
-        DashText.guided(f, prefs.guidanceInfo, prefs.showEta, prefs.showRemaining, track, prefs.latinOnly)
+    private fun guided(f: DashFrame) = DashText.guided(
+        f, prefs.guidanceInfo, prefs.showEta, prefs.showRemaining, track, prefs.latinOnly,
+        DashText.Phone(battery(), Live.unread.value, Calendar.getInstance().let { "%d:%02d".format(it.get(Calendar.HOUR_OF_DAY), it.get(Calendar.MINUTE)) },
+            guide?.route?.trafficDelayS),
+    )
+
+    private fun battery() = getSystemService(BatteryManager::class.java)
+        .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
 
     private fun wantsTrack() = prefs.guidanceInfo == DashText.Guidance.MUSIC ||
-        prefs.layout.values.any { it == DashText.Item.MUSIC || it == DashText.Item.RIDER }
+        prefs.layout.values.any { it in setOf(DashText.Item.MUSIC, DashText.Item.RIDER, DashText.Item.SONG, DashText.Item.ARTIST) }
 
     // ---- handlebar buttons ----
 
@@ -278,20 +290,21 @@ class DashService : Service() {
             name = prefs.name,
             sinceLinkMs = if (linkedAt == 0L) Long.MAX_VALUE else now() - linkedAt,
             tripKm = Live.tripKm.value, speedKmh = Live.speedKmh.value,
-            batteryPct = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 },
-            track = track, greet = prefs.greet, latinOnly = prefs.latinOnly,
+            batteryPct = battery(), unread = Live.unread.value,
+            track = track, title = song?.first, artist = song?.second, greet = prefs.greet, latinOnly = prefs.latinOnly,
             layout = prefs.layout, dim = prefs.dim, emote = prefs.emote, icon = prefs.idleIcon,
         ))
     }
 
-    /** "Title - Artist" of whatever is playing. Readable because the notification listener is enabled. */
-    private fun nowPlaying(): String? = runCatching {
+    /** Title and artist of whatever is playing. Readable because the notification listener is enabled. */
+    private fun nowPlaying(): Pair<String?, String?>? = runCatching {
         getSystemService(MediaSessionManager::class.java)
             .getActiveSessions(ComponentName(this, DashNotificationListener::class.java))
             .firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
             ?.metadata?.let { m ->
-                listOfNotNull(m.getString(MediaMetadata.METADATA_KEY_TITLE), m.getString(MediaMetadata.METADATA_KEY_ARTIST))
-                    .filter { it.isNotBlank() }.joinToString(" - ").ifEmpty { null }
+                val title = m.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim()?.ifEmpty { null }
+                val artist = (m.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))?.trim()?.ifEmpty { null }
+                if (title == null && artist == null) null else title to artist
             }
     }.getOrNull()
 
@@ -363,6 +376,9 @@ class DashService : Service() {
         /** Live service, for the notification listener. Main thread only. */
         var instance: DashService? = null; private set
 
+        /** A call that rang while the service was stopped; shown as soon as it starts. */
+        var pendingCall: Call? = null
+
         const val CHANNEL = "dash.link"
         const val NOTIF_ID = 1
         const val BANNER_MS = 8_000L
@@ -379,6 +395,7 @@ class DashService : Service() {
         const val EXTRA_LAT = "lat"
         const val EXTRA_LON = "lon"
         const val REROUTE_MS = 15_000L
+        const val TRAFFIC_REFRESH_MS = 5 * 60_000L
 
         fun startRoute(ctx: Context, to: LatLon) = Prefs(ctx).run { enabled = true }.let { ctx.startForegroundService(
             Intent(ctx, DashService::class.java).setAction(ACTION_ROUTE_START).putExtra(EXTRA_LAT, to.lat).putExtra(EXTRA_LON, to.lon)) }

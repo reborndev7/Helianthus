@@ -54,9 +54,13 @@ class PlaceSearch(
             when {
                 res == null || res.code >= 500 -> benchedUntil[name] = clock() + COOLDOWN_MS
                 res.code == 429 || res.code == 403 -> benchedUntil[name] = nextMidnight()
-                res.code in 200..299 -> return runCatching {
-                    when (name) { GOOGLE -> parseGoogle(res.body); GEOAPIFY -> parseGeoapify(res.body); else -> parsePhoton(res.body) }
-                }.getOrElse { benchedUntil[name] = clock() + COOLDOWN_MS; null } ?: continue
+                res.code in 200..299 -> {
+                    val found = runCatching {
+                        when (name) { GOOGLE -> parseGoogle(res.body); GEOAPIFY -> parseGeoapify(res.body); else -> parsePhoton(res.body) }
+                    }.getOrElse { benchedUntil[name] = clock() + COOLDOWN_MS; null }
+                    // Nothing from one provider: ask the next, it may know the place (OSM names houses Google lacks, and back).
+                    if (!found.isNullOrEmpty()) return found
+                }
                 else -> benchedUntil[name] = clock() + COOLDOWN_MS
             }
         }
@@ -90,6 +94,36 @@ class PlaceSearch(
         if (res.code !in 200..299) return null
         val loc = runCatching { JSONObject(res.body).getJSONObject("location") }.getOrNull() ?: return null
         return p.copy(lat = loc.getDouble("latitude"), lon = loc.getDouble("longitude"))
+    }
+
+    /**
+     * Named places at a dropped pin, nearest first: Google's places and the address there,
+     * then OpenStreetMap's. Best effort; each source that fails is skipped. Blocking.
+     */
+    fun nearby(lat: Double, lon: Double): List<Place> {
+        val out = mutableListOf<Place>()
+        if (googleKey.isNotBlank()) {
+            val body = JSONObject()
+                .put("locationRestriction", JSONObject().put("circle", JSONObject()
+                    .put("center", JSONObject().put("latitude", lat).put("longitude", lon)).put("radius", NEARBY_M)))
+                .put("maxResultCount", 10).put("rankPreference", "DISTANCE")
+            runCatching {
+                http(Request("https://places.googleapis.com/v1/places:searchNearby",
+                    mapOf("X-Goog-Api-Key" to googleKey, "Content-Type" to "application/json",
+                        "X-Goog-FieldMask" to "places.id,places.displayName,places.formattedAddress,places.location") + androidHeaders,
+                    body.toString()))
+            }.getOrNull()?.takeIf { it.code in 200..299 }?.let { out += runCatching { parseGoogleNearby(it.body) }.getOrDefault(emptyList()) }
+            runCatching {
+                http(Request("https://maps.googleapis.com/maps/api/geocode/json?latlng=$lat,$lon&key=$googleKey", androidHeaders))
+            }.getOrNull()?.takeIf { it.code in 200..299 }?.let { out += runCatching { parseGoogleGeocode(it.body) }.getOrDefault(emptyList()) }
+        }
+        if (geoapifyKey.isNotBlank()) runCatching {
+            http(Request("https://api.geoapify.com/v1/geocode/reverse?lat=$lat&lon=$lon&format=json&limit=5&apiKey=$geoapifyKey"))
+        }.getOrNull()?.takeIf { it.code in 200..299 }?.let { out += runCatching { parseGeoapify(it.body) }.getOrDefault(emptyList()) }
+        runCatching {
+            http(Request("https://photon.komoot.io/reverse?lat=$lat&lon=$lon&limit=5&lang=en&radius=0.1", mapOf("User-Agent" to "Helianthus-Android")))
+        }.getOrNull()?.takeIf { it.code in 200..299 }?.let { out += runCatching { parsePhoton(it.body) }.getOrDefault(emptyList()) }
+        return out.distinctBy { it.name.lowercase() }
     }
 
     private fun geoapify(q: String, lat: Double?, lon: Double?): Response {
@@ -127,6 +161,35 @@ class PlaceSearch(
         private const val INDIA_BBOX = "68.1,6.5,97.4,35.7"
         const val COOLDOWN_MS = 5 * 60_000L
         const val TIMEOUT_MS = 2_500
+        /** How far from a dropped pin a place may be to be offered as its name. */
+        const val NEARBY_M = 80.0
+
+        internal fun parseGoogleNearby(json: String): List<Place> {
+            val arr = JSONObject(json).optJSONArray("places") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val p = arr.getJSONObject(i)
+                val name = p.optJSONObject("displayName")?.optString("text").orEmpty()
+                val loc = p.optJSONObject("location") ?: return@mapNotNull null
+                if (name.isEmpty()) return@mapNotNull null
+                Place(name, p.optString("formattedAddress"), p.optString("id").ifEmpty { null }, loc.getDouble("latitude"), loc.getDouble("longitude"))
+            }
+        }
+
+        /** Reverse geocode: the building or premise name when Google has one, else the street address. */
+        internal fun parseGoogleGeocode(json: String): List<Place> {
+            val arr = JSONObject(json).optJSONArray("results") ?: return emptyList()
+            return (0 until minOf(arr.length(), 3)).mapNotNull { i ->
+                val r = arr.getJSONObject(i)
+                val comps = r.optJSONArray("address_components") ?: JSONArray()
+                fun comp(type: String) = (0 until comps.length()).map { comps.getJSONObject(it) }
+                    .firstOrNull { c -> c.optJSONArray("types")?.let { t -> (0 until t.length()).any { t.getString(it) == type } } == true }
+                    ?.optString("long_name")
+                val addr = r.optString("formatted_address")
+                val name = comp("premise") ?: comp("establishment") ?: comp("point_of_interest") ?: addr.split(", ").take(2).joinToString(", ")
+                val loc = r.optJSONObject("geometry")?.optJSONObject("location") ?: return@mapNotNull null
+                if (name.isBlank()) null else Place(name, addr, r.optString("place_id").ifEmpty { null }, loc.getDouble("lat"), loc.getDouble("lng"))
+            }
+        }
 
         internal fun parseGoogle(json: String): List<Place> {
             val arr = JSONObject(json).optJSONArray("suggestions") ?: return emptyList()

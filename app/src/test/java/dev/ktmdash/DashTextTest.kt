@@ -54,4 +54,32 @@ class DashTextTest {
         assertEquals("Arjun", DashText.banner("Arjun", "on my way home now", 40, true, true))
         assertEquals("Maa: ?", DashText.banner("Maa", "\u2764", 0, true, true))
     }
+
+    @Test fun songAboveArtistNotTwice() {
+        val layout = DashText.DEFAULT_LAYOUT + (Slot.DISTANCE to DashText.Item.MUSIC)
+        val f = DashText.idle(DashText.Idle(hour = 20, minute = 5, name = "Deb", track = "Kesariya - Arijit Singh",
+            title = "Kesariya", artist = "Arijit Singh", layout = layout))
+        assertEquals("Kesariya", f.distance)
+        assertEquals("Arijit Singh", f.road)
+    }
+
+    @Test fun slotsCutLikeTheDash() {
+        val layout = DashText.DEFAULT_LAYOUT + (Slot.DISTANCE to DashText.Item.SONG)
+        val f = DashText.idle(DashText.Idle(hour = 9, minute = 0, name = "Deb", title = "Tum Hi Ho", artist = "Arijit", layout = layout))
+        assertEquals("Tum H...", f.distance)
+    }
+
+    @Test fun phoneDetailsWhileNavigating() {
+        val f = dev.ktmdash.ble.DashFrame(dev.ktmdash.ble.BccuProtocol.TurnIcon.QUITE_RIGHT, "400 m", "", "ORR", "11:09", "12 km")
+        val phone = DashText.Phone(batteryPct = 64, unread = 3, clock = "10:41", trafficDelayS = 420.0)
+        assertEquals("Phone 64%", DashText.guided(f, DashText.Guidance.BATTERY, true, true, null, true, phone).info)
+        assertEquals("3 unread", DashText.guided(f, DashText.Guidance.MESSAGES, true, true, null, true, phone).info)
+        assertEquals("Traffic +7 min", DashText.guided(f, DashText.Guidance.TRAFFIC, true, true, null, true, phone).info)
+        assertEquals("Turn right", DashText.guided(f, DashText.Guidance.TRAFFIC, true, true, null, true, DashText.Phone()).info)
+    }
+
+    @Test fun unreadFitsNarrowSlots() {
+        assertEquals("", DashText.unread(0))
+        assertEquals("12 msgs", DashText.unread(12, 8))
+    }
 }

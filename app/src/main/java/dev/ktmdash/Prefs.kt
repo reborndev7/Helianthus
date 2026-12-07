@@ -69,8 +69,16 @@ class Prefs(ctx: Context) {
         set(v) = sp.edit().putString("bannerIcon", v.name).apply()
 
     var allowed: Set<String>
-        get() = sp.getStringSet("allowed", DEFAULT_ALLOWED) ?: DEFAULT_ALLOWED
-        set(v) = sp.edit().putStringSet("allowed", v).apply()
+        get() {
+            val saved = sp.getStringSet("allowed", null) ?: return DEFAULT_ALLOWED
+            // Teams arrived after the first builds: switch it on once for riders who saved a list before.
+            if (!sp.getBoolean("teamsOffered", false)) {
+                sp.edit().putBoolean("teamsOffered", true).putStringSet("allowed", saved + TEAMS).apply()
+                return saved + TEAMS
+            }
+            return saved
+        }
+        set(v) = sp.edit().putStringSet("allowed", v).putBoolean("teamsOffered", true).apply()
 
     var home: Place?
         get() = decode(sp.getString("home", null))
@@ -87,13 +95,15 @@ class Prefs(ctx: Context) {
     }
 
     companion object {
-        val DEFAULT_ALLOWED = setOf("com.whatsapp", "com.google.android.apps.messaging", "org.telegram.messenger")
+        const val TEAMS = "com.microsoft.teams"
+        val DEFAULT_ALLOWED = setOf("com.whatsapp", "com.google.android.apps.messaging", "org.telegram.messenger", TEAMS)
         /** Apps offered on the Messages screen. */
         val APPS = linkedMapOf(
             "com.whatsapp" to "WhatsApp",
             "com.google.android.apps.messaging" to "Messages (SMS)",
             "org.telegram.messenger" to "Telegram",
             "org.thoughtcrime.securesms" to "Signal",
+            TEAMS to "Microsoft Teams",
         )
     }
 }

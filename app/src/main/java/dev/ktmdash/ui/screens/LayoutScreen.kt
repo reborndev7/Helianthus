@@ -64,6 +64,8 @@ fun LayoutScreen(petals: Backdrop) {
     var idleIcon by remember { mutableStateOf(prefs.idleIcon) }
     var iconOpen by remember { mutableStateOf(false) }
     var emote by remember { mutableStateOf(prefs.emote) }
+    var emoteOpen by remember { mutableStateOf(false) }
+    var infoOpen by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<Slot?>(null) }
     val trip by Live.tripKm.collectAsState()
     val speed by Live.speedKmh.collectAsState()
@@ -73,13 +75,16 @@ fun LayoutScreen(petals: Backdrop) {
 
     val sampleTrack = "Kesariya - Arijit Singh"
     val cal = Calendar.getInstance()
+    val clock = "%d:%02d".format(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
     val preview = if (navPreview) DashText.guided(
         DashFrame(TurnIcon.QUITE_RIGHT, "400 m", "", "Outer Ring Road", "11:09", "12.4 km"),
         info, showEta, showRemaining, sampleTrack, prefs.latinOnly,
+        DashText.Phone(batteryPct = 87, unread = 2, clock = clock, trafficDelayS = 360.0),
     ) else DashText.idle(DashText.Idle(
         hour = cal.get(Calendar.HOUR_OF_DAY), minute = cal.get(Calendar.MINUTE),
         day = cal.get(Calendar.DAY_OF_MONTH), month = cal.get(Calendar.MONTH),
-        name = prefs.name, tripKm = trip, speedKmh = speed, batteryPct = 87, track = sampleTrack,
+        name = prefs.name, tripKm = trip, speedKmh = speed, batteryPct = 87, unread = 2, track = sampleTrack,
+        title = "Kesariya", artist = "Arijit Singh",
         greet = greet, latinOnly = prefs.latinOnly, layout = layout, dim = dim, emote = emote, icon = idleIcon,
     ))
 
@@ -87,8 +92,8 @@ fun LayoutScreen(petals: Backdrop) {
         Glass(petals, Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Segmented(listOf("Idle" to false, "Navigating" to true), navPreview) { navPreview = it }
-                DashPreview(preview)
-                Text("Sample music and battery in the preview.", style = T.Sub.copy(color = C.Faint))
+                DashPreview(preview, guidance = navPreview)
+                Text("Sample music, battery, messages and traffic in the preview.", style = T.Sub.copy(color = C.Faint))
             }
         }
 
@@ -105,11 +110,6 @@ fun LayoutScreen(petals: Backdrop) {
                         Column(Modifier.padding(start = 16.dp, bottom = 8.dp)) {
                             for (choice in DashText.Item.entries) Choice(choice.label, choice == item) {
                                 layout = layout + (slot to choice); prefs.layout = layout; changed()
-                            }
-                            if (item == DashText.Item.EMOTE) Box(Modifier.padding(end = 16.dp, top = 4.dp, bottom = 4.dp)) {
-                                GlassField(petals, emote, "Your emote, e.g. \\o/ or <3 (blank: (^_^))") {
-                                    emote = it.take(slot.max); prefs.emote = emote; changed()
-                                }
                             }
                             Choice("Dim this slot", slot in dim, box = true) {
                                 dim = if (slot in dim) dim - slot else dim + slot; prefs.dim = dim; changed()
@@ -130,6 +130,36 @@ fun LayoutScreen(petals: Backdrop) {
                     }
                 }
                 Hairline()
+                GlassRow("Emote", if (DashText.Item.EMOTE in layout.values) "The face in the Emote slot" else "Not on the dash yet: set a slot above to Emote", onClick = { emoteOpen = !emoteOpen }) {
+                    Text(emote.ifEmpty { "(^_^)" }, style = T.Body.copy(fontSize = 13.sp, color = C.Soft), maxLines = 1)
+                }
+                AnimatedVisibility(emoteOpen) {
+                    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (row in DashText.EMOTES.chunked(4)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (e in row) {
+                                val sel = e == emote || (emote.isEmpty() && e == "(^_^)")
+                                Box(
+                                    Modifier.weight(1f).heightIn(min = 44.dp).liquidPress(role = Role.RadioButton) {
+                                        emote = if (e == "(^_^)") "" else e; prefs.emote = emote; changed()
+                                    }.then(if (sel) Modifier.orangeGlass(10.dp) else Modifier),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(e, maxLines = 1, style = if (sel) T.Button.copy(fontSize = 14.sp) else T.Body.copy(fontSize = 14.sp, color = C.Soft))
+                                }
+                            }
+                        }
+                        GlassField(petals, emote, "Or type your own, 8 characters") {
+                            emote = it.take(8); prefs.emote = emote; changed()
+                        }
+                        Text(
+                            if (prefs.latinOnly && DashText.hasUndrawable(emote))
+                                "The dash font has keyboard characters only, so emoji show as \"?\". Use a text face instead."
+                            else "Keyboard characters only: the dash font can't draw emoji. The default (^_^) turns to \\m/ past 100 km.",
+                            style = T.Sub.copy(color = if (prefs.latinOnly && DashText.hasUndrawable(emote)) C.OrangeText else C.Faint, lineHeight = 17.sp),
+                        )
+                    }
+                }
+                Hairline()
                 CheckRow("Greeting on connect", "\"${DashText.greeting(19, prefs.name)}\" for 5 s, where the greeting line is", greet, last = true) {
                     greet = it; prefs.greet = it; changed()
                 }
@@ -139,10 +169,14 @@ fun LayoutScreen(petals: Backdrop) {
         Column {
             SectionLabel("While navigating")
             GlassColumn(petals) {
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Info slot", style = T.Body)
-                        Segmented(DashText.Guidance.entries.map { it.label to it }, info) { info = it; prefs.guidanceInfo = it; changed() }
+                GlassRow("Info slot", "Beside the distance to the turn", onClick = { infoOpen = !infoOpen }) {
+                    Text(info.label, style = T.Body.copy(fontSize = 13.sp, color = C.Soft), maxLines = 1)
+                }
+                AnimatedVisibility(infoOpen) {
+                    Column(Modifier.padding(start = 16.dp, bottom = 8.dp)) {
+                        for (g in DashText.Guidance.entries) Choice(g.label, g == info) { info = g; prefs.guidanceInfo = g; changed() }
+                        Text("Traffic comes from routes started in Helianthus. With Google Maps guidance it shows the turn instead.",
+                            style = T.Sub.copy(color = C.Faint, lineHeight = 17.sp), modifier = Modifier.padding(end = 16.dp, top = 4.dp))
                     }
                 }
                 Hairline()

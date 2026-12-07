@@ -22,12 +22,16 @@ object Live {
     val speedKmh = MutableStateFlow(0)
     val tripKm = MutableStateFlow(0)
     val lastMessage = MutableStateFlow<Pair<String, String>?>(null)
+    /** Messages from forwarded apps still in the notification shade. */
+    val unread = MutableStateFlow(0)
     /** In-app route being ridden, its live progress, and the rider's last GPS fix. */
     val route = MutableStateFlow<dev.ktmdash.nav.Route?>(null)
     val guide = MutableStateFlow<dev.ktmdash.nav.Guide.State?>(null)
     val here = MutableStateFlow<dev.ktmdash.nav.LatLon?>(null)
     /** Set while a route is being fetched or re-fetched; a short reason when it failed. */
     val routeNote = MutableStateFlow<String?>(null)
+    /** The Navigate map fills the whole screen, title and tab bar hidden. */
+    val mapFullscreen = MutableStateFlow(false)
 
     private val lines = ArrayDeque<String>()
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
