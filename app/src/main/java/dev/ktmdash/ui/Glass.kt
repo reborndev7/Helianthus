@@ -1,5 +1,13 @@
 package dev.ktmdash.ui
 
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.LocalView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -191,39 +199,73 @@ fun GlassColumn(backdrop: Backdrop, modifier: Modifier = Modifier, content: @Com
     Glass(backdrop, modifier.fillMaxWidth()) { Column(content = content) }
 
 /**
- * Press feedback from the canvas: the element dips to 96.5% and a warm glow swells from
- * the touch point through the glass. Reduced motion keeps only a short fade.
+ * Press feedback on every tappable surface: the element dips, a highlight fills it and a
+ * warm glow swells from the touch point, with a light haptic tick on click. The pressed look
+ * holds for at least [MIN_PRESS_MS], so a quick tap inside a scrolling screen (where Android
+ * reports the press late) is still visible. [tint] is the highlight colour: light on glass,
+ * dark on orange. Reduced motion skips the dip and keeps the fade.
  */
-fun Modifier.liquidPress(enabled: Boolean = true, role: Role = Role.Button, onClick: () -> Unit): Modifier = composed {
+fun Modifier.liquidPress(
+    enabled: Boolean = true,
+    role: Role = Role.Button,
+    tint: Color = Color.White,
+    corner: Dp = 0.dp,
+    onClick: () -> Unit,
+): Modifier = composed {
     val reduced = LocalReducedMotion.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed && !reduced) .965f else 1f, tween(160, easing = Ease), label = "press")
+    val press = remember { Animatable(0f) } // 0 at rest, 1 fully pressed
     val glow = remember { Animatable(0f) }
     var at by remember { mutableStateOf(Offset.Unspecified) }
+    var downAt by remember { mutableLongStateOf(0L) }
+
+    fun release() = scope.launch {
+        delay((MIN_PRESS_MS - (SystemClock.uptimeMillis() - downAt)).coerceAtLeast(0L))
+        launch { press.animateTo(0f, tween(220, easing = Ease)) }
+        glow.animateTo(0f, tween(420))
+    }
     LaunchedEffect(source) {
         source.interactions.collect { i ->
             when (i) {
-                is PressInteraction.Press -> { at = i.pressPosition; glow.snapTo(.15f); glow.animateTo(1f, tween(if (reduced) 120 else 320, easing = Ease)) }
-                is PressInteraction.Release, is PressInteraction.Cancel -> glow.animateTo(0f, tween(400))
+                is PressInteraction.Press -> {
+                    at = i.pressPosition; downAt = SystemClock.uptimeMillis()
+                    launch { press.animateTo(1f, tween(90)) }
+                    launch { glow.snapTo(.35f); glow.animateTo(1f, tween(if (reduced) 120 else 300, easing = Ease)) }
+                }
+                is PressInteraction.Release, is PressInteraction.Cancel -> release()
             }
         }
     }
+    val scale = if (reduced) 1f else 1f - .035f * press.value
     this
         .scale(scale)
         .drawWithContent {
             drawContent()
+            val p = press.value
+            val cr = CornerRadius(corner.toPx())
+            if (p > 0f) drawRoundRect(tint.copy(alpha = .14f * p), cornerRadius = cr)
             val g = glow.value
             if (g > 0f && at != Offset.Unspecified) {
-                val radius = size.maxDimension * 1.15f * (if (reduced) 1f else g)
-                drawCircle(
-                    Brush.radialGradient(listOf(Color(0xFFFFECDC).copy(alpha = .30f * g), Color.Transparent), at, radius.coerceAtLeast(1f)),
-                    radius, at,
-                )
+                val radius = (size.maxDimension * 1.15f * (if (reduced) 1f else g)).coerceAtLeast(1f)
+                clipRect {
+                    drawCircle(Brush.radialGradient(listOf(tint.copy(alpha = .28f * g), Color.Transparent), at, radius), radius, at)
+                }
             }
         }
-        .clickable(source, null, enabled = enabled, role = role, onClick = onClick)
+        .clickable(source, null, enabled = enabled, role = role) {
+            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            // No press seen (a tap the system reported only at release): flash it anyway.
+            if (press.value == 0f && !press.isRunning) scope.launch {
+                downAt = SystemClock.uptimeMillis(); press.animateTo(1f, tween(90)); release()
+            }
+            onClick()
+        }
 }
+
+/** Shortest time a tap shows as pressed, so the rider sees it registered. */
+private const val MIN_PRESS_MS = 140L
 
 /** Primary orange glass button. */
 @Composable
@@ -232,7 +274,7 @@ fun OrangeButton(text: String, modifier: Modifier = Modifier, enabled: Boolean =
         modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .liquidPress(enabled, onClick = onClick)
+            .liquidPress(enabled, tint = Color(0xFF3A1200), corner = 16.dp, onClick = onClick)
             .orangeGlass(16.dp, if (enabled) 1f else .45f)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -293,12 +335,13 @@ fun Hairline(modifier: Modifier = Modifier) =
 @Composable
 fun Check(checked: Boolean, onChange: (Boolean) -> Unit) {
     val reduced = LocalReducedMotion.current
+    val view = LocalView.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val s by animateFloatAsState(if (pressed && !reduced) .82f else 1f, tween(180, easing = Ease), label = "check")
     val fill by animateFloatAsState(if (checked) 1f else 0f, tween(180), label = "fill")
     Box(
-        Modifier.size(44.dp).clickable(source, null, role = Role.Checkbox) { onChange(!checked) },
+        Modifier.size(44.dp).clickable(source, null, role = Role.Checkbox) { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); onChange(!checked) },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(22.dp).scale(s)) {

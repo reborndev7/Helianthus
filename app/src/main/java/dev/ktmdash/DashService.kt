@@ -70,12 +70,10 @@ class DashService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
-        val gps = has(this, Manifest.permission.ACCESS_FINE_LOCATION)
-        startForeground(NOTIF_ID, notice(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-            (if (gps) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0))
+        promote()
         instance = this
         startLink()
-        if (gps) startGps()
+
         pendingCall?.let { pendingCall = null; onCall(it) }
 
         // Once a second: expire the banner, refresh the idle card (clock, greeting, track).
@@ -95,7 +93,7 @@ class DashService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_RELOAD -> { startLink(); if (symbolTest == null) show(nav?.let(::guided) ?: idleFrame()) }
+            ACTION_RELOAD -> { promote(); startLink(); if (symbolTest == null) show(nav?.let(::guided) ?: idleFrame()) }
             ACTION_DISCOVER -> { startLink(); link?.discover() }
             ACTION_CONNECT -> { startLink(); intent.getStringExtra(EXTRA_ADDRESS)?.let { link?.connectTo(it) } }
             ACTION_FORGET -> { link?.forget(); prefs.bikeName = null }
@@ -311,7 +309,25 @@ class DashService : Service() {
             }
     }.getOrNull()
 
-    @Suppress("MissingPermission") // checked in onCreate
+    private var gpsOn = false
+
+    /**
+     * Run in the foreground, with GPS when allowed. Android refuses location from the
+     * background (a restart after reboot, or a start from a notification) and would crash
+     * the service, so it falls back to Bluetooth only; opening the app calls this again
+     * (ACTION_RELOAD) and adds GPS then.
+     */
+    private fun promote() {
+        val bt = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        val withGps = has(this, Manifest.permission.ACCESS_FINE_LOCATION) && runCatching {
+            startForeground(NOTIF_ID, notice(), bt or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        }.isSuccess
+        if (!withGps) runCatching { startForeground(NOTIF_ID, notice(), bt) }
+            .onFailure { Live.log("can't run in the background yet: open Helianthus once"); stopSelf(); return }
+        if (withGps && !gpsOn) { startGps(); gpsOn = true }
+    }
+
+    @Suppress("MissingPermission") // checked in promote
     private fun startGps() {
         getSystemService(LocationManager::class.java)
             .requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, gpsListener, mainLooper)

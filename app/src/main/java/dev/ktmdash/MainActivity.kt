@@ -227,6 +227,7 @@ private fun NavPill(current: Tab, scene: Backdrop, modifier: Modifier, onSelect:
 @Composable
 private fun TabButton(tab: Tab, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val reduced = LocalReducedMotion.current
+    val view = androidx.compose.ui.platform.LocalView.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val press = remember { Animatable(1f) }
@@ -238,7 +239,7 @@ private fun TabButton(tab: Tab, active: Boolean, modifier: Modifier, onClick: ()
         modifier
             .heightIn(min = 52.dp)
             .scale(press.value)
-            .clickable(source, null, onClick = onClick)
+            .clickable(source, null) { view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); onClick() }
             .semantics { contentDescription = tab.label; selected = active },
         contentAlignment = Alignment.Center,
     ) {
