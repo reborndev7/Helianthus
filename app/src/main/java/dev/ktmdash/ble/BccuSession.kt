@@ -42,8 +42,8 @@ class BccuSession(
             lastCommand = M1
             return m2
         }
-        val decrypted = runCatching { BccuCrypto.decryptControl(value, secret, iv) }.getOrNull() ?: return null
-        if (decrypted.size < 3) return null
+        val decrypted = runCatching { BccuCrypto.decryptControl(value, secret, iv) }.getOrNull()
+        if (decrypted == null || decrypted.size < 3) { lastCommand = UNREADABLE; return null }
         val cmd = decrypted[2].toInt() and 0xFF
         lastCommand = cmd
         return when (cmd) {
@@ -82,7 +82,11 @@ class BccuSession(
     /** A stored pool that stalls the handshake is stale (dash was reset): retry as a first pairing. */
     fun forgetStoredPool() { keyPool = null }
 
-    companion object { const val M1 = -1 }
+    companion object {
+        const val M1 = -1
+        /** A message our temp secret can't read: usually another app answered the dash's m1. */
+        const val UNREADABLE = -2
+    }
 
     private fun control(command: Int): ByteArray =
         BccuCrypto.encryptControl(BccuCrypto.buildControlMessage(command), tempSecret!!, tempIv!!)

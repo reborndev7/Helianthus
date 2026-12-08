@@ -421,7 +421,7 @@ fun PairingScreen(petals: Backdrop) {
     var showOthers by remember { mutableStateOf(false) }
     val linked = link == DashLink.State.CONNECTED
     val steps = listOf(
-        "Ignition on" to "Dash awake. If the KTM app is open on this phone, close it: the dash talks to one app at a time",
+        "Ignition on" to "Dash awake. Force stop the KTMconnect app if it is on this phone (Settings > Apps): the dash talks to one app at a time",
         "Tap Connect beside your bike" to "A bike already paired in Android connects by itself",
         "Accept on the dash" to "First time only. If it doesn't ask, open Settings > Connectivity > Bluetooth > Phone pairing > New Pairing on the dash",
     )

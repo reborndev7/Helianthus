@@ -121,16 +121,18 @@ class DashLink(private val context: Context) {
      * KTM-group dashes, or a device advertising the dash service, sort first.
      */
     fun discover() {
-        stop(); stopped = false
+        // Never tear down a link that is connecting or up: the list is just for picking.
+        val busyLink = gatt != null
+        if (!busyLink) { stop(); stopped = false } else stopScan()
         if (adapter?.isEnabled != true) { _problem.value = "Bluetooth is off. Turn it on, then scan again."; return }
-        _problem.value = null
+        if (!busyLink) _problem.value = null
         _found.value = adapter?.bondedDevices.orEmpty().mapNotNull { d ->
             d.name?.let { Found(it, d.address, bonded = true, likely = BIKE_NAME.containsMatchIn(it)) }
         }.sortedByDescending { it.likely }
-        _state.value = State.SCANNING
+        if (!busyLink) _state.value = State.SCANNING
         log("scanning for bikes")
-        adapter?.bluetoothLeScanner?.startScan(scanCallback)
-        main.postDelayed({ if (_state.value == State.SCANNING) { stopScan(); _state.value = State.IDLE } }, SCAN_WINDOW_MS)
+        runCatching { adapter?.bluetoothLeScanner?.startScan(scanCallback) }
+        main.postDelayed({ stopScan(); if (_state.value == State.SCANNING) _state.value = State.IDLE }, SCAN_WINDOW_MS)
     }
 
     /** Link to the device the rider picked, right away. A new bike starts a fresh pairing. */
@@ -175,10 +177,12 @@ class DashLink(private val context: Context) {
         // Past one stalled attempt a stored pool is likely stale (dash reset): ask the dash to pair afresh.
         session = BccuSession(storedPool = keys.load(addr).takeIf { recoveries == 0 })
         authStarted = false
+        otherApp = false; staleBond = false
         lastFrame = null
         _state.value = State.CONNECTING
         connectingSince = System.currentTimeMillis()
         log("connecting to ${device.name ?: addr}")
+        if (ktmAppInstalled()) log("KTMconnect is installed: force stop it, or it may answer the dash before us")
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
     }
 
@@ -261,9 +265,9 @@ class DashLink(private val context: Context) {
                 log("linked, starting handshake")
                 _state.value = State.HANDSHAKE
                 g.discoverServices()
-                // First pairing waits for the rider to accept on the dash (about 30 s in the field).
+                // Short budget until the dash says HELLO; it grows once we ask the rider to accept.
                 main.removeCallbacks(stallCheck)
-                main.postDelayed(stallCheck, if (session?.keyPool == null) FIRST_PAIR_TIMEOUT_MS else KNOWN_TIMEOUT_MS)
+                main.postDelayed(stallCheck, KNOWN_TIMEOUT_MS)
             } else {
                 val was = _state.value
                 log("link closed (status $status)")
@@ -297,8 +301,12 @@ class DashLink(private val context: Context) {
             beginAuth(g)
         }.let {}
 
-        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) = main.post { next() }.let {}
-        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) = main.post { next() }.let {}
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) = main.post {
+            if (g === gatt) writeDone(d.characteristic.uuid, status)
+        }.let {}
+        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) = main.post {
+            if (g === gatt) writeDone(c.uuid, status)
+        }.let {}
 
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) =
             main.post { incoming(c.uuid, value) }.let {}
@@ -310,6 +318,13 @@ class DashLink(private val context: Context) {
     }
 
     private var authStarted = false
+    private var otherApp = false
+    private var staleBond = false
+
+    /** KTMconnect keeps its own link to the dash and can answer its handshake before we do. */
+    private fun ktmAppInstalled() = KTM_APPS.any { pkg ->
+        runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.isSuccess
+    }
 
     /** Listen on the auth channel; the dash then opens the handshake with m1. Once per link. */
     private fun beginAuth(g: BluetoothGatt) {
@@ -325,13 +340,19 @@ class DashLink(private val context: Context) {
             BccuProtocol.AUTH_REQUEST -> {
                 val wasAuthenticated = s.authenticated
                 s.onAuthRequest(value)?.let { write(BccuProtocol.AUTH_REPLY, it) }
-                when (s.lastCommand) {
-                    BccuSession.M1 -> log("dash said hello")
+                when (val cmd = s.lastCommand) {
+                    BccuSession.M1 -> log("dash opened the handshake, answering")
                     BccuProtocol.CMD_HELLO -> if (s.keyPool == null) {
                         _awaitingDash.value = true
-                        log("asking the dash to pair: accept Helianthus on the dash")
-                    } else log("known bike, reconnecting with saved keys")
+                        // The rider now has to accept on the dash (about 30 s in the field).
+                        main.removeCallbacks(stallCheck)
+                        main.postDelayed(stallCheck, FIRST_PAIR_TIMEOUT_MS)
+                        log("dash said hello; asking it to pair: accept Helianthus on the dash")
+                    } else log("dash said hello; reconnecting with saved keys")
                     BccuProtocol.CMD_GENERATE_KEYS -> log("pairing accepted, keys made")
+                    BccuSession.UNREADABLE -> { otherApp = true; log("dash sent a message we can't read (${value.size} bytes): another app on this phone answered it") }
+                    null -> {}
+                    else -> if (cmd !in 16..31) log("dash sent step $cmd, not expected")
                 }
                 if (!wasAuthenticated && s.authenticated) onAuthenticated(s)
             }
@@ -368,8 +389,13 @@ class DashLink(private val context: Context) {
     private fun handshakeStalled() {
         if (_state.value != State.HANDSHAKE) return
         recoveries++
-        _problem.value = if (_awaitingDash.value) "The dash didn't confirm. On the dash open Phone pairing > New Pairing, then tap your bike again."
-            else "The dash didn't answer. If the KTM app is open on this phone, close it; retrying."
+        val name = _bikeName.value ?: "the bike"
+        _problem.value = when {
+            staleBond -> "Android's pairing with $name is out of date. In phone Settings > Bluetooth, forget $name, then tap Connect again."
+            otherApp || ktmAppInstalled() -> "The KTMconnect app is answering the dash first. Settings > Apps > KTMconnect > Force stop (or uninstall it), then tap Connect again."
+            _awaitingDash.value -> "The dash didn't confirm. On the dash open Phone pairing > New Pairing, then tap your bike again."
+            else -> "The dash didn't answer. Turn the ignition off and on; retrying."
+        }
         val cooldown = if (recoveries <= 1) RETRY_FIRST_MS else RETRY_LATER_MS
         log("handshake timed out, retrying in ${cooldown / 1000} s")
         dropGatt()
@@ -396,6 +422,15 @@ class DashLink(private val context: Context) {
     private fun subscribe(service: UUID, uuid: UUID, indicate: Boolean) { queue.addLast(Op.Subscribe(service, uuid, indicate)); pump() }
 
     private fun next() { busy = false; pump() }
+
+    private fun writeDone(uuid: UUID, status: Int) {
+        if (status != BluetoothGatt.GATT_SUCCESS) {
+            log("dash rejected write to ${uuid.toString().take(8)} (status $status)")
+            // 5/8/15/137: encryption failed, so Android's pairing with the dash is stale.
+            if (_state.value == State.HANDSHAKE && status in STALE_BOND) staleBond = true
+        }
+        next()
+    }
 
     private fun pump() {
         if (busy) return
@@ -432,6 +467,8 @@ class DashLink(private val context: Context) {
         /** Dash names seen on KTM-group bikes (KTM, Husqvarna, GASGAS); a hint for sorting only. */
         private val BIKE_NAME = Regex("^(KTM|HQV|HUSQ|GASGAS|GG)", RegexOption.IGNORE_CASE)
         private const val SCAN_WINDOW_MS = 20_000L
+        private val STALE_BOND = setOf(5, 8, 15, 137)
+        private val KTM_APPS = listOf("com.ktm.bikeapp.ktm")
         // Timings from KTM-Nav-GEN3 field logs: a known dash authenticates in ~3 s and drops
         // silent links at ~15 s; a first pairing waits on the rider at the dash (~30 s).
         private const val KNOWN_TIMEOUT_MS = 25_000L

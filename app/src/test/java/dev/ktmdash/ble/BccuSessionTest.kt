@@ -74,6 +74,17 @@ class BccuSessionTest {
         assertEquals(BccuProtocol.CMD_GENERATE_KEYS, phone.lastCommand)
     }
 
+    @Test fun anotherAppAnsweringM1LeavesUsUnableToReadTheDash() {
+        // KTMconnect answers the same m1 first; the dash then talks with its secret, not ours.
+        val dash = FakeDash()
+        val us = BccuSession(); val them = BccuSession()
+        us.onAuthRequest(dash.m1)
+        dash.receiveM2(them.onAuthRequest(dash.m1)!!)
+        us.onAuthRequest(dash.send(BccuProtocol.CMD_HELLO))
+        assertTrue(us.lastCommand != BccuProtocol.CMD_HELLO)
+        assertNull(us.keyPool)
+    }
+
     @Test fun knownBikeReconnectsSilentlyWithStoredPool() {
         // First pairing produces the pool the phone keeps.
         val first = FakeDash(); val phone1 = BccuSession()
