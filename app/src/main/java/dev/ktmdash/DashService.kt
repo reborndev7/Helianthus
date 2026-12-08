@@ -122,6 +122,8 @@ class DashService : Service() {
         }
         scope.launch { l.bikeName.collect { Live.bike.value = it } }
         scope.launch { l.found.collect { Live.found.value = it } }
+        scope.launch { l.target.collect { Live.target.value = it } }
+        scope.launch { l.awaitingDash.collect { Live.awaitingDash.value = it } }
         scope.launch { l.problem.collect { p -> Live.problem.value = p; p?.let { Live.log(it) } } }
         l.start()
     }

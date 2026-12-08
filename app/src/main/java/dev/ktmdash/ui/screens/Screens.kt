@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -110,10 +111,10 @@ fun resumeTick(): Int {
 
 fun linkLabel(s: DashLink.State) = when (s) {
     DashLink.State.CONNECTED -> "Connected"
-    DashLink.State.HANDSHAKE -> "Pairing"
+    DashLink.State.HANDSHAKE -> "Linking"
     DashLink.State.CONNECTING -> "Connecting"
     DashLink.State.SCANNING -> "Searching"
-    DashLink.State.IDLE -> "Off"
+    DashLink.State.IDLE -> "Not connected"
 }
 
 // ---------------------------------------------------------------- Home
@@ -414,13 +415,20 @@ fun PairingScreen(petals: Backdrop) {
     val label by Live.bikeLabel.collectAsState()
     val found by Live.found.collectAsState()
     val problem by Live.problem.collectAsState()
+    val target by Live.target.collectAsState()
+    val awaiting by Live.awaitingDash.collectAsState()
     var naming by remember(btName) { mutableStateOf(btName.orEmpty()) }
+    var showOthers by remember { mutableStateOf(false) }
     val linked = link == DashLink.State.CONNECTED
     val steps = listOf(
-        "On the dash" to "Ignition on, then Settings > Connectivity > Bluetooth > Phone pairing > New Pairing",
-        "Scan here" to "Pick your bike from the list. KTM-group dashes are listed first",
-        "Confirm on both" to "Accept the Android prompt, then confirm on the dash",
+        "Ignition on" to "Dash awake. If the KTM app is open on this phone, close it: the dash talks to one app at a time",
+        "Tap Connect beside your bike" to "A bike already paired in Android connects by itself",
+        "Accept on the dash" to "First time only. If it doesn't ask, open Settings > Connectivity > Bluetooth > Phone pairing > New Pairing on the dash",
     )
+    // Opening this screen unlinked lists bikes straight away, no extra tap.
+    LaunchedEffect(Unit) {
+        if (!linked && target == null && found.isEmpty() && DashService.hasBluetooth(ctx)) { prefs.enabled = true; DashService.start(ctx, DashService.ACTION_DISCOVER) }
+    }
     fun needBluetooth(action: () -> Unit) = if (DashService.hasBluetooth(ctx)) action() else ctx.startActivity(appSettings(ctx))
 
     ScreenColumn {
@@ -434,7 +442,16 @@ fun PairingScreen(petals: Backdrop) {
                         else -> "Pair once; it reconnects by itself after that"
                     }, style = T.Sub)
                 }
-                Text(if (linked) "Linked" else linkLabel(link), style = T.Body.copy(fontSize = 13.sp, color = C.Soft))
+                Text(when { linked -> "Connected"; awaiting -> "Check dash"; target != null && link == DashLink.State.IDLE -> "Waiting"; else -> linkLabel(link) },
+                    style = T.Body.copy(fontSize = 13.sp, color = if (linked) C.OrangeText else C.Soft))
+            }
+        }
+
+        // The dash is showing (or should show) its accept prompt: say so loudly.
+        if (awaiting) Box(Modifier.fillMaxWidth().orangeGlass(16.dp).padding(16.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Look at your dash", style = T.Button)
+                Text("Accept Helianthus there to finish pairing. This happens once.", style = T.Body.copy(fontSize = 14.sp, color = C.OnOrange))
             }
         }
 
@@ -472,21 +489,24 @@ fun PairingScreen(petals: Backdrop) {
             }
             problem?.let { Text(it, style = T.Sub.copy(color = C.OrangeText)) }
 
+            val bikes = found.filter { it.likely }
+            val others = found.filterNot { it.likely }
             if (found.isNotEmpty()) Column {
-                SectionLabel("Choose your bike")
+                SectionLabel(if (bikes.isNotEmpty()) "Your bike" else "No KTM dash found yet")
                 GlassColumn(petals) {
-                    found.forEachIndexed { i, d ->
-                        GlassRow(d.name, if (d.bonded) "Paired in Android" else "Nearby", last = i == found.size - 1, minHeight = 56.dp,
-                            leading = { Ico(Icons.Buttons, if (d.likely) C.OrangeText else C.Muted) },
-                            onClick = {
-                                needBluetooth {
-                                    ctx.startForegroundService(Intent(ctx, DashService::class.java)
-                                        .setAction(DashService.ACTION_CONNECT).putExtra(DashService.EXTRA_ADDRESS, d.address))
-                                }
-                            }) {
-                            if (d.likely) Text("Likely", style = T.Sub.copy(color = C.OrangeText))
+                    val shown = bikes + if (showOthers || bikes.isEmpty()) others else emptyList()
+                    shown.forEachIndexed { i, d ->
+                        BikeRow(petals, d, busy = target == d.address, last = i == shown.size - 1 && (bikes.isEmpty() || showOthers || others.isEmpty())) {
+                            needBluetooth {
+                                prefs.enabled = true
+                                ctx.startForegroundService(Intent(ctx, DashService::class.java)
+                                    .setAction(DashService.ACTION_CONNECT).putExtra(DashService.EXTRA_ADDRESS, d.address))
+                            }
                         }
                     }
+                    if (bikes.isNotEmpty() && others.isNotEmpty() && !showOthers)
+                        GlassRow("Show other Bluetooth devices", "${others.size} more, like earbuds. Only if your bike isn't listed", last = true, minHeight = 56.dp,
+                            onClick = { showOthers = true }) { Chevron() }
                 }
             }
         }
@@ -574,6 +594,27 @@ fun GlassField(petals: Backdrop, value: String, placeholder: String, onChange: (
             if (value.isEmpty()) Text(placeholder, style = T.Body.copy(fontSize = 16.sp, color = C.Faint))
             BasicTextField(value, onChange, singleLine = true, textStyle = T.Body.copy(fontSize = 16.sp),
                 cursorBrush = SolidColor(C.Orange), modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** One device in the pairing list: the whole row and a clear Connect button both connect. */
+@Composable
+private fun BikeRow(petals: Backdrop, d: DashLink.Found, busy: Boolean, last: Boolean, onConnect: () -> Unit) {
+    GlassRow(d.name, when {
+        busy -> "Connecting. Keep the ignition on"
+        d.bonded -> "Paired in Android"
+        else -> "Nearby"
+    }, last = last, minHeight = 64.dp,
+        leading = { Ico(Icons.Buttons, if (d.likely) C.OrangeText else C.Muted) },
+        onClick = if (busy) null else onConnect) {
+        Box(
+            Modifier.heightIn(min = 44.dp).then(if (busy) Modifier else Modifier.orangeGlass(12.dp))
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(if (busy) "Connecting..." else "Connect",
+                style = if (busy) T.Body.copy(fontSize = 14.sp, color = C.OrangeText) else T.Button.copy(fontSize = 14.sp))
         }
     }
 }

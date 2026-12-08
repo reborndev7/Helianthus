@@ -26,8 +26,12 @@ class BccuSession(
     /** Set when this session derived a fresh pool that the caller should persist. */
     var newPool: List<ByteArray>? = null; private set
 
+    /** The last step the dash took: [M1], or the control command it sent. For the log. */
+    var lastCommand: Int? = null; private set
+
     /** Feed one AUTH_REQUEST value. Returns what to write to AUTH_REPLY, if anything. */
     fun onAuthRequest(value: ByteArray): ByteArray? {
+        lastCommand = null
         val iv = tempIv
         val secret = tempSecret
         if (iv == null || secret == null) {
@@ -35,11 +39,14 @@ class BccuSession(
             val m2 = BccuCrypto.randomNonce()
             val (newIv, newSecret) = BccuCrypto.computeTempIvAndSecret(value.copyOfRange(0, 16), m2)
             tempIv = newIv; tempSecret = newSecret
+            lastCommand = M1
             return m2
         }
         val decrypted = runCatching { BccuCrypto.decryptControl(value, secret, iv) }.getOrNull() ?: return null
         if (decrypted.size < 3) return null
-        return when (val cmd = decrypted[2].toInt() and 0xFF) {
+        val cmd = decrypted[2].toInt() and 0xFF
+        lastCommand = cmd
+        return when (cmd) {
             BccuProtocol.CMD_HELLO ->
                 control(if (keyPool != null) BccuProtocol.CMD_GENERATE_KEYS else BccuProtocol.CMD_HELLO)
             BccuProtocol.CMD_GENERATE_KEYS -> {
@@ -74,6 +81,8 @@ class BccuSession(
 
     /** A stored pool that stalls the handshake is stale (dash was reset): retry as a first pairing. */
     fun forgetStoredPool() { keyPool = null }
+
+    companion object { const val M1 = -1 }
 
     private fun control(command: Int): ByteArray =
         BccuCrypto.encryptControl(BccuCrypto.buildControlMessage(command), tempSecret!!, tempIv!!)

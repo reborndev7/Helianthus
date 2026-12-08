@@ -61,6 +61,19 @@ class BccuSessionTest {
         assertArrayEquals(payload, opened)
     }
 
+    /** The link logs each step from lastCommand; a first pairing must report HELLO with no pool (dash prompt). */
+    @Test fun lastCommandTracksHandshakeSteps() {
+        val dash = FakeDash()
+        val phone = BccuSession()
+        dash.receiveM2(phone.onAuthRequest(dash.m1)!!)
+        assertEquals(BccuSession.M1, phone.lastCommand)
+        phone.onAuthRequest(dash.send(BccuProtocol.CMD_HELLO))
+        assertEquals(BccuProtocol.CMD_HELLO, phone.lastCommand)
+        assertEquals(null, phone.keyPool)
+        phone.onAuthRequest(dash.send(BccuProtocol.CMD_GENERATE_KEYS))
+        assertEquals(BccuProtocol.CMD_GENERATE_KEYS, phone.lastCommand)
+    }
+
     @Test fun knownBikeReconnectsSilentlyWithStoredPool() {
         // First pairing produces the pool the phone keeps.
         val first = FakeDash(); val phone1 = BccuSession()

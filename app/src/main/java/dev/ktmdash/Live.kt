@@ -13,6 +13,10 @@ object Live {
     val bike = MutableStateFlow<String?>(null)
     val found = MutableStateFlow<List<DashLink.Found>>(emptyList())
     val problem = MutableStateFlow<String?>(null)
+    /** Address being connected to now (pairing list shows it). */
+    val target = MutableStateFlow<String?>(null)
+    /** A first pairing is waiting for the rider to accept on the dash. */
+    val awaitingDash = MutableStateFlow(false)
     /** The rider's name for the linked bike; null until they name it. */
     val bikeLabel = MutableStateFlow<String?>(null)
     val update = MutableStateFlow<Updater.Update?>(null)

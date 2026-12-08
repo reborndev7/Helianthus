@@ -10,6 +10,8 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanSettings
 import android.bluetooth.le.ScanResult
 import android.content.Context
 import android.os.Build
@@ -48,6 +50,14 @@ class DashLink(private val context: Context) {
     /** Why the last pick failed, in words for the rider. Cleared on the next pick. */
     val problem: StateFlow<String?> = _problem
 
+    private val _target = MutableStateFlow<String?>(null)
+    /** The device a connection is being made to right now, for the pairing list. */
+    val target: StateFlow<String?> = _target
+
+    private val _awaitingDash = MutableStateFlow(false)
+    /** True while a first pairing waits for the rider to accept Helianthus on the dash. */
+    val awaitingDash: StateFlow<Boolean> = _awaitingDash
+
     /** Address of the bike this phone has linked with, if any. */
     val knownAddress: String? get() = keys.lastAddress()
 
@@ -58,32 +68,51 @@ class DashLink(private val context: Context) {
     var onButtons: (Set<BccuProtocol.HandlebarButton>) -> Unit = {}
 
     private val main = Handler(Looper.getMainLooper())
-    private val adapter get() = context.getSystemService(BluetoothManager::class.java).adapter
+    private val adapter get() = context.getSystemService(BluetoothManager::class.java)?.adapter
     private val keys = KeyPoolStore(context)
 
     private var gatt: BluetoothGatt? = null
     private var session: BccuSession? = null
     private var address: String? = null
     private var lastFrame: DashFrame? = null
-    private var reconnectDelayMs = RECONNECT_MIN_MS
     private var stopped = true
+    /** Handshakes that stalled since the last success; past the first, a stored pool is distrusted. */
+    private var recoveries = 0
+    private var connectingSince = 0L
 
     // ---- lifecycle ----
 
-    /** Reconnect to the bike linked before. With none, wait for the rider to pick one. */
+    /**
+     * Reconnect to the bike linked before. With none yet, link to the one KTM-group dash
+     * already paired in Android, so a bike paired on the dash needs no extra step here.
+     */
     fun start() {
         stopped = false
-        val known = keys.lastAddress() ?: return
-        if (gatt == null) connect(adapter.getRemoteDevice(known))
+        main.removeCallbacks(watchdog); main.postDelayed(watchdog, WATCHDOG_MS)
+        if (gatt != null || scanning) return
+        val known = keys.lastAddress() ?: bondedBike()?.also { log("auto-linking ${it.name}, already paired in Android") }?.address ?: run {
+            log("no bike linked yet: scan and pick one"); return
+        }
+        connect(known)
     }
+
+    /** The single KTM-group dash in Android's paired list, if exactly one. */
+    private fun bondedBike(): BluetoothDevice? =
+        adapter?.bondedDevices.orEmpty().filter { d -> d.name?.let { BIKE_NAME.containsMatchIn(it) } == true }.singleOrNull()
 
     fun stop() {
         stopped = true
         main.removeCallbacksAndMessages(null)
-        stopScan()
-        gatt?.disconnect(); gatt?.close(); gatt = null
-        queue.clear(); busy = false
+        stopScan(); stopHunt()
+        dropGatt()
+        _target.value = null; _awaitingDash.value = false
         _state.value = State.IDLE
+    }
+
+    private fun dropGatt() {
+        gatt?.let { runCatching { it.disconnect() }; runCatching { it.close() } }
+        gatt = null; session = null
+        queue.clear(); busy = false
     }
 
     /**
@@ -93,21 +122,25 @@ class DashLink(private val context: Context) {
      */
     fun discover() {
         stop(); stopped = false
+        if (adapter?.isEnabled != true) { _problem.value = "Bluetooth is off. Turn it on, then scan again."; return }
         _problem.value = null
-        _found.value = adapter.bondedDevices.orEmpty().mapNotNull { d ->
+        _found.value = adapter?.bondedDevices.orEmpty().mapNotNull { d ->
             d.name?.let { Found(it, d.address, bonded = true, likely = BIKE_NAME.containsMatchIn(it)) }
         }.sortedByDescending { it.likely }
         _state.value = State.SCANNING
-        adapter.bluetoothLeScanner?.startScan(scanCallback)
+        log("scanning for bikes")
+        adapter?.bluetoothLeScanner?.startScan(scanCallback)
         main.postDelayed({ if (_state.value == State.SCANNING) { stopScan(); _state.value = State.IDLE } }, SCAN_WINDOW_MS)
     }
 
-    /** Link to the device the rider picked. A new bike starts a fresh pairing. */
+    /** Link to the device the rider picked, right away. A new bike starts a fresh pairing. */
     fun connectTo(address: String) {
         stop(); stopped = false
         _problem.value = null
+        recoveries = 0
         if (address != keys.lastAddress()) keys.forget(address)
-        connect(adapter.getRemoteDevice(address))
+        main.postDelayed(watchdog, WATCHDOG_MS)
+        connect(address)
     }
 
     /** Forget the linked bike and its keys (pairing screen). */
@@ -117,7 +150,7 @@ class DashLink(private val context: Context) {
         _bikeName.value = null
     }
 
-    private fun stopScan() = runCatching { adapter.bluetoothLeScanner?.stopScan(scanCallback) }
+    private fun stopScan() = runCatching { adapter?.bluetoothLeScanner?.stopScan(scanCallback) }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -130,22 +163,76 @@ class DashLink(private val context: Context) {
         }
     }
 
-    private fun connect(device: BluetoothDevice) {
-        _state.value = State.CONNECTING
-        address = device.address
+    private fun connect(addr: String) {
+        if (stopped || gatt != null) return
+        val a = adapter
+        if (a == null || !a.isEnabled) { log("Bluetooth is off; waiting"); _state.value = State.IDLE; return }
+        stopHunt()
+        val device = a.getRemoteDevice(addr)
+        address = addr
+        _target.value = addr
         _bikeName.value = device.name
-        session = BccuSession(storedPool = keys.load(device.address))
+        // Past one stalled attempt a stored pool is likely stale (dash reset): ask the dash to pair afresh.
+        session = BccuSession(storedPool = keys.load(addr).takeIf { recoveries == 0 })
+        authStarted = false
         lastFrame = null
+        _state.value = State.CONNECTING
+        connectingSince = System.currentTimeMillis()
+        log("connecting to ${device.name ?: addr}")
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
     }
 
-    private fun retryLater() {
+    // ---- reconnect by scanning ----
+    //
+    // A blind connect to a bike that is off fails (status 133/255) and churns the radio; a
+    // link that is retried too fast can catch the dash still booting and stall. So reconnects
+    // scan for this one bike and connect once it advertises, after a short settle.
+
+    private var scanning = false
+
+    private val huntCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            if (!scanning) return
+            log("bike in range, linking in ${SETTLE_MS / 1000} s")
+            stopHunt()
+            main.postDelayed({ address?.let(::connect) }, SETTLE_MS)
+        }
+        override fun onScanFailed(errorCode: Int) { log("scan failed ($errorCode)"); scanning = false }
+    }
+
+    private fun hunt(addr: String, afterMs: Long) {
         if (stopped) return
-        // Retry the device last tried (a fresh pick, or the linked bike).
+        address = addr
         main.postDelayed({
-            if (!stopped && gatt == null) (address ?: keys.lastAddress())?.let { connect(adapter.getRemoteDevice(it)) }
-        }, reconnectDelayMs)
-        reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(RECONNECT_MAX_MS)
+            if (stopped || gatt != null || scanning) return@postDelayed
+            val scanner = adapter?.takeIf { it.isEnabled }?.bluetoothLeScanner ?: run { log("Bluetooth is off; waiting"); return@postDelayed }
+            runCatching {
+                scanner.startScan(listOf(ScanFilter.Builder().setDeviceAddress(addr).build()),
+                    ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), huntCallback)
+                scanning = true
+                log("waiting for the bike to come in range")
+            }.onFailure { log("scan could not start: ${it.message}") }
+        }, afterMs)
+    }
+
+    private fun stopHunt() {
+        if (!scanning) return
+        scanning = false
+        runCatching { adapter?.bluetoothLeScanner?.stopScan(huntCallback) }
+    }
+
+    /** Every 20 s: not linked and nothing in flight means hunt; a connect stuck for 45 s is recycled. */
+    private val watchdog: Runnable = Runnable {
+        if (stopped) return@Runnable
+        val addr = address ?: keys.lastAddress()
+        when {
+            addr == null -> {}
+            _state.value == State.CONNECTING && System.currentTimeMillis() - connectingSince > STUCK_CONNECTING_MS -> {
+                log("connect stuck, retrying"); dropGatt(); _state.value = State.IDLE; hunt(addr, 0)
+            }
+            gatt == null && !scanning && _state.value != State.SCANNING -> hunt(addr, 0)
+        }
+        main.postDelayed(watchdog, WATCHDOG_MS)
     }
 
     // ---- what the app sends ----
@@ -168,34 +255,46 @@ class DashLink(private val context: Context) {
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) = main.post {
+            // A late callback from a connection already dropped must not touch the current one.
+            if (g !== gatt) { runCatching { g.close() }; return@post }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                log("linked, starting handshake")
                 _state.value = State.HANDSHAKE
                 g.discoverServices()
-                main.postDelayed(stallCheck, HANDSHAKE_TIMEOUT_MS)
+                // First pairing waits for the rider to accept on the dash (about 30 s in the field).
+                main.removeCallbacks(stallCheck)
+                main.postDelayed(stallCheck, if (session?.keyPool == null) FIRST_PAIR_TIMEOUT_MS else KNOWN_TIMEOUT_MS)
             } else {
-                g.close(); if (gatt === g) gatt = null
-                queue.clear(); busy = false
-                main.removeCallbacksAndMessages(null)
+                val was = _state.value
+                log("link closed (status $status)")
+                main.removeCallbacks(stallCheck)
+                runCatching { g.close() }
+                gatt = null; session = null; queue.clear(); busy = false
+                _awaitingDash.value = false
                 _state.value = State.IDLE
-                retryLater()
+                if (was == State.CONNECTED) recoveries = 0
+                address?.let { hunt(it, RECONNECT_GRACE_MS) }
             }
         }.let {}
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) = main.post {
+            if (g !== gatt) return@post
             reportCapabilities(g)
             if (g.getService(BccuProtocol.MAIN_SERVICE) == null) {
                 // Not a compatible dash: say so, and don't keep retrying it.
                 _problem.value = "${g.device.name ?: "That device"} isn't a compatible dash"
                 if (keys.lastAddress() == g.device.address) keys.clear()
-                stopped = true
+                stopped = true; _target.value = null
                 g.disconnect(); return@post
             }
-            g.requestMtu(517)
+            if (!g.requestMtu(517)) beginAuth(g)
+            else main.postDelayed({ if (gatt === g && !authStarted) beginAuth(g) }, MTU_WAIT_MS) // some phones never answer
         }.let {}
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) = main.post {
-            g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
-            subscribe(BccuProtocol.MAIN_SERVICE, BccuProtocol.AUTH_REQUEST, indicate = true)
+            // MTU can race ahead of service discovery on a reused link; discovery calls back again.
+            if (g !== gatt || g.getService(BccuProtocol.MAIN_SERVICE) == null) return@post
+            beginAuth(g)
         }.let {}
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) = main.post { next() }.let {}
@@ -210,12 +309,30 @@ class DashLink(private val context: Context) {
         }
     }
 
+    private var authStarted = false
+
+    /** Listen on the auth channel; the dash then opens the handshake with m1. Once per link. */
+    private fun beginAuth(g: BluetoothGatt) {
+        if (authStarted && gatt === g) return
+        authStarted = true
+        g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+        subscribe(BccuProtocol.MAIN_SERVICE, BccuProtocol.AUTH_REQUEST, indicate = true)
+    }
+
     private fun incoming(uuid: UUID, value: ByteArray) {
         val s = session ?: return
         when (uuid) {
             BccuProtocol.AUTH_REQUEST -> {
                 val wasAuthenticated = s.authenticated
                 s.onAuthRequest(value)?.let { write(BccuProtocol.AUTH_REPLY, it) }
+                when (s.lastCommand) {
+                    BccuSession.M1 -> log("dash said hello")
+                    BccuProtocol.CMD_HELLO -> if (s.keyPool == null) {
+                        _awaitingDash.value = true
+                        log("asking the dash to pair: accept Helianthus on the dash")
+                    } else log("known bike, reconnecting with saved keys")
+                    BccuProtocol.CMD_GENERATE_KEYS -> log("pairing accepted, keys made")
+                }
                 if (!wasAuthenticated && s.authenticated) onAuthenticated(s)
             }
             BccuProtocol.RCM_REMOTE_CONTROL -> {
@@ -228,7 +345,11 @@ class DashLink(private val context: Context) {
 
     private fun onAuthenticated(s: BccuSession) {
         main.removeCallbacks(stallCheck)
-        reconnectDelayMs = RECONNECT_MIN_MS
+        recoveries = 0
+        _awaitingDash.value = false
+        _target.value = null
+        _problem.value = null
+        log("connected")
         address?.let { a -> s.newPool?.let { keys.save(a, it) }; keys.rememberAddress(a) }
         subscribe(BccuProtocol.RCM_SERVICE, BccuProtocol.RCM_REMOTE_CONTROL, indicate = true)
         // The dash renders the centre panel only while guidance is on.
@@ -239,12 +360,22 @@ class DashLink(private val context: Context) {
 
     private val stallCheck = Runnable { handshakeStalled() }
 
-    /** A stored pool that never reaches key select means the dash forgot us: pair from scratch. */
+    /**
+     * The handshake didn't finish in time. Drop the link and hunt again after a cooldown; the
+     * saved keys stay (the dash owns the pairing decision), but the next try asks it to pair
+     * afresh in case it forgot us. Retrying fast against a booting dash makes it worse.
+     */
     private fun handshakeStalled() {
         if (_state.value != State.HANDSHAKE) return
-        session?.forgetStoredPool()
-        address?.let { keys.forget(it) }
-        gatt?.disconnect()
+        recoveries++
+        _problem.value = if (_awaitingDash.value) "The dash didn't confirm. On the dash open Phone pairing > New Pairing, then tap your bike again."
+            else "The dash didn't answer. If the KTM app is open on this phone, close it; retrying."
+        val cooldown = if (recoveries <= 1) RETRY_FIRST_MS else RETRY_LATER_MS
+        log("handshake timed out, retrying in ${cooldown / 1000} s")
+        dropGatt()
+        _awaitingDash.value = false
+        _state.value = State.IDLE
+        address?.let { hunt(it, cooldown) }
     }
 
     // ---- one-at-a-time GATT queue ----
@@ -291,7 +422,7 @@ class DashLink(private val context: Context) {
                 }
             }
         }
-        if (!ok) { busy = false; main.post(::pump) }
+        if (!ok) { busy = false; log("write to ${op.uuid.toString().take(8)} refused"); main.post(::pump) }
     }
 
     private fun BluetoothGatt.findCharacteristic(uuid: UUID) =
@@ -301,10 +432,20 @@ class DashLink(private val context: Context) {
         /** Dash names seen on KTM-group bikes (KTM, Husqvarna, GASGAS); a hint for sorting only. */
         private val BIKE_NAME = Regex("^(KTM|HQV|HUSQ|GASGAS|GG)", RegexOption.IGNORE_CASE)
         private const val SCAN_WINDOW_MS = 20_000L
-        private const val HANDSHAKE_TIMEOUT_MS = 15_000L
-        private const val RECONNECT_MIN_MS = 2_000L
-        private const val RECONNECT_MAX_MS = 30_000L
+        // Timings from KTM-Nav-GEN3 field logs: a known dash authenticates in ~3 s and drops
+        // silent links at ~15 s; a first pairing waits on the rider at the dash (~30 s).
+        private const val KNOWN_TIMEOUT_MS = 25_000L
+        private const val FIRST_PAIR_TIMEOUT_MS = 75_000L
+        private const val SETTLE_MS = 10_000L
+        private const val RECONNECT_GRACE_MS = 1_500L
+        private const val RETRY_FIRST_MS = 15_000L
+        private const val RETRY_LATER_MS = 45_000L
+        private const val WATCHDOG_MS = 20_000L
+        private const val STUCK_CONNECTING_MS = 45_000L
+        private const val MTU_WAIT_MS = 3_000L
     }
+
+    private fun log(s: String) = onLog(s)
     /**
      * Read-only probe for the log: every GATT service and characteristic the dash exposes, and
      * the Classic Bluetooth profiles it advertised. Bigger KTM TFTs stream map images on an RFCOMM
