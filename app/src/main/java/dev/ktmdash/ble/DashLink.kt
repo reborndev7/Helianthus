@@ -8,7 +8,6 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
-import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
@@ -486,24 +485,22 @@ class DashLink(private val context: Context) {
         val ok = when (op) {
             is Op.Write -> {
                 val c = g.findCharacteristic(op.uuid)
-                // Acknowledged writes, as Navigator sends them: the 250's dash answers each in ~30 ms.
-                val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                // Deprecated calls on purpose, as Navigator does: the dash refuses the first write
+                // until the link is encrypted, and Android then retries it with the value stored on
+                // the characteristic/descriptor. The API 33 calls don't store it, so the retry is
+                // lost and no callback ever comes (field log 2026-12-09).
                 if (c == null) false
-                else if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, op.value, type).let { code ->
-                    if (code != BluetoothStatusCodes.SUCCESS) log("write code $code"); code == BluetoothStatusCodes.SUCCESS
-                }
                 else @Suppress("DEPRECATION") run {
-                    c.writeType = type; c.value = op.value; g.writeCharacteristic(c)
+                    c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT; c.value = op.value; g.writeCharacteristic(c)
                 }
             }
             is Op.Subscribe -> {
                 val c = g.getService(op.service)?.getCharacteristic(op.uuid)
                 val d = c?.getDescriptor(BccuProtocol.CCCD)
                 if (c == null || d == null || !g.setCharacteristicNotification(c, true)) false
-                else {
-                    val v = if (op.indicate) BluetoothGattDescriptor.ENABLE_INDICATION_VALUE else BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(d, v) == BluetoothStatusCodes.SUCCESS
-                    else @Suppress("DEPRECATION") run { d.value = v; g.writeDescriptor(d) }
+                else @Suppress("DEPRECATION") run {
+                    d.value = if (op.indicate) BluetoothGattDescriptor.ENABLE_INDICATION_VALUE else BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    g.writeDescriptor(d)
                 }
             }
         }
