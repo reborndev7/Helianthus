@@ -60,8 +60,10 @@ object DashText {
         val dim: Set<Slot> = emptySet(),
         val emote: String = "",
         val icon: BccuProtocol.TurnIcon = BccuProtocol.TurnIcon.PASS_STATION,
-        /** The rider's own text for slots set to [Item.CUSTOM]. */
+        /** The rider's own text for slots set to [Item.CUSTOM]; longer than the slot, it scrolls. */
         val custom: Map<Slot, String> = emptyMap(),
+        /** Seconds counter that drives scrolling. */
+        val tick: Long = 0,
     )
 
     fun greeting(hour: Int, name: String): String {
@@ -126,6 +128,14 @@ object DashText {
     }
 
     /** Exactly what the dash keeps of [text] in a [max]-character slot (its own "..." cut). */
+    /** Text longer than its slot slides through it, one character per [tick]; short text stays put. */
+    fun scroll(text: String, max: Int, tick: Long): String {
+        if (text.length <= max) return text
+        val loop = "$text   "
+        val start = (tick % loop.length).toInt()
+        return (loop + loop).substring(start, start + max)
+    }
+
     fun fit(text: String, max: Int): String = when {
         text.length <= max -> text
         max <= 3 -> text.take(max)
@@ -136,7 +146,8 @@ object DashText {
     fun idle(i: Idle): DashFrame {
         val texts = Slot.entries.associateWith { slot ->
             val item = i.layout[slot] ?: Item.OFF
-            fit(sanitize(if (item == Item.CUSTOM) i.custom[slot].orEmpty() else value(item, i, slot.max), i.latinOnly), slot.max)
+            if (item == Item.CUSTOM) scroll(sanitize(i.custom[slot].orEmpty(), i.latinOnly), slot.max, i.tick)
+            else fit(sanitize(value(item, i, slot.max), i.latinOnly), slot.max)
         }
         // The same text in two slots (e.g. the name as Distance and Road) shows once, in the bigger slot.
         val keep = texts.entries.filter { it.value.isNotEmpty() }.groupBy { it.value }.values.map { same -> same.maxBy { it.key.max }.key }.toSet()
@@ -177,6 +188,7 @@ object DashText {
 
     /** A readable name for a dash icon, for pickers. */
     fun iconName(i: BccuProtocol.TurnIcon): String {
+        if (i == BccuProtocol.TurnIcon.UNDEFINED) return "None"
         val n = i.name
         if (n.startsWith("RAB_SECT_")) {
             val (exit, side) = n.removePrefix("RAB_SECT_").split('_')
@@ -234,7 +246,7 @@ object DashText {
     /** A guidance frame laid out the way the rider set it up, slot by slot. */
     fun guided(
         f: DashFrame, layout: Map<Slot, NavItem>, track: String?, latinOnly: Boolean,
-        phone: Phone = Phone(), dim: Set<Slot> = emptySet(), custom: Map<Slot, String> = emptyMap(),
+        phone: Phone = Phone(), dim: Set<Slot> = emptySet(), custom: Map<Slot, String> = emptyMap(), tick: Long = 0,
     ): DashFrame {
         fun value(item: NavItem, slot: Slot): String = when (item) {
             NavItem.TURN_DISTANCE -> f.distance
@@ -249,7 +261,7 @@ object DashText {
             NavItem.MESSAGES -> unread(phone.unread, slot.max)
             NavItem.CLOCK -> phone.clock
             NavItem.SPEED -> "${phone.speedKmh} km/h"
-            NavItem.CUSTOM -> sanitize(custom[slot].orEmpty(), latinOnly)
+            NavItem.CUSTOM -> scroll(sanitize(custom[slot].orEmpty(), latinOnly), slot.max, tick)
             NavItem.OFF -> ""
         }
         return DashFrame.of(Slot.entries.associateWith { fit(value(layout[it] ?: NavItem.OFF, it), it.max) }, f.icon, dim)

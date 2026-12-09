@@ -135,4 +135,11 @@ class DashTextTest {
         assertEquals("Morning", DashText.timeGreeting(9, 8))
         assertEquals("Evening", DashText.timeGreeting(19, 8))
     }
+
+    @Test fun longOwnTextScrollsThroughTheSlot() {
+        assertEquals("Hi", DashText.scroll("Hi", 8, 5))
+        assertEquals("Ride to ", DashText.scroll("Ride to Nandi Hills", 8, 0))
+        assertEquals("ide to N", DashText.scroll("Ride to Nandi Hills", 8, 1))
+        assertEquals("ls   Rid", DashText.scroll("Ride to Nandi Hills", 8, 17))
+    }
 }

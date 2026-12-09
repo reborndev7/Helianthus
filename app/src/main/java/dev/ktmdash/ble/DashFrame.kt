@@ -45,13 +45,10 @@ data class DashFrame(
         )
         for (slot in Slot.entries) {
             if (previous != null && previous.text(slot) == text(slot) && (slot in previous.dim) == (slot in dim)) continue
-            // The dash ignores "off" on ETA and draws an "88:88" placeholder: a blank shows nothing instead.
-            val t = if (slot == Slot.ETA && text(slot).isEmpty()) " " else text(slot)
-            val vis = when {
-                t.isEmpty() -> BccuProtocol.Visibility.OFF
-                slot in dim -> BccuProtocol.Visibility.HALF
-                else -> BccuProtocol.Visibility.FULL
-            }
+            // The dash ignores "off": it keeps the old text (a finished route's "Turn right") or draws
+            // "88:88" on ETA. A visible blank clears the line instead (field photos 2026-12-09).
+            val t = text(slot).ifEmpty { " " }
+            val vis = if (slot in dim) BccuProtocol.Visibility.HALF else BccuProtocol.Visibility.FULL
             out += when (slot) {
                 Slot.DISTANCE -> BccuProtocol.TURN_DISTANCE to BccuProtocol.buildTurnDistancePayload(t, vis)
                 Slot.INFO -> BccuProtocol.TURN_INFO to BccuProtocol.buildTurnInfoPayload(t, vis)

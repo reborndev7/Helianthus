@@ -57,12 +57,12 @@ class Prefs(ctx: Context) {
     /** The rider's own text per slot, idle card ([DashText.Item.CUSTOM]). */
     var custom: Map<Slot, String>
         get() = Slot.entries.associateWith { sp.getString("custom_${it.name}", "") ?: "" }
-        set(v) = sp.edit().apply { v.forEach { (k, t) -> putString("custom_${k.name}", t.take(k.max)) } }.apply()
+        set(v) = sp.edit().apply { v.forEach { (k, t) -> putString("custom_${k.name}", t.take(CUSTOM_MAX)) } }.apply()
 
     /** The rider's own text per slot, during guidance ([DashText.NavItem.CUSTOM]). */
     var navCustom: Map<Slot, String>
         get() = Slot.entries.associateWith { sp.getString("navCustom_${it.name}", "") ?: "" }
-        set(v) = sp.edit().apply { v.forEach { (k, t) -> putString("navCustom_${k.name}", t.take(k.max)) } }.apply()
+        set(v) = sp.edit().apply { v.forEach { (k, t) -> putString("navCustom_${k.name}", t.take(CUSTOM_MAX)) } }.apply()
 
     /** Slots sent at half visibility (dimmer on the dash). */
     var dim: Set<Slot>
@@ -133,6 +133,8 @@ class Prefs(ctx: Context) {
     }
 
     companion object {
+        /** Own text can be longer than a slot: it scrolls on the dash. */
+        const val CUSTOM_MAX = 64
         const val TEAMS = "com.microsoft.teams"
         val DEFAULT_ALLOWED = setOf("com.whatsapp", "com.google.android.apps.messaging", "org.telegram.messenger", TEAMS)
         /** Apps offered on the Messages screen. */

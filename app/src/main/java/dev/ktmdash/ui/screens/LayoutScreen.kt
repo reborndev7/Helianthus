@@ -116,7 +116,7 @@ fun LayoutScreen(petals: Backdrop) {
                     layout, dim, custom, open, { open = it },
                     onPick = { slot, item -> layout = layout + (slot to item); prefs.layout = layout; changed() },
                     onDim = { slot -> dim = if (slot in dim) dim - slot else dim + slot; prefs.dim = dim; changed() },
-                    onText = { slot, t -> custom = custom + (slot to t.take(slot.max)); prefs.custom = custom; changed() },
+                    onText = { slot, t -> custom = custom + (slot to t.take(Prefs.CUSTOM_MAX)); prefs.custom = custom; changed() },
                     onMode = { mode = it },
                 )
                 GlassRow("Dash picture", "Any of the dash's ${TurnIcon.entries.size - 2} built-in icons, beside the text",
@@ -125,7 +125,7 @@ fun LayoutScreen(petals: Backdrop) {
                 }
                 AnimatedVisibility(iconOpen) {
                     Column(Modifier.padding(start = 16.dp, bottom = 8.dp)) {
-                        for (i in TurnIcon.entries.drop(2)) Choice(DashText.iconName(i), i == idleIcon) {
+                        for (i in listOf(TurnIcon.UNDEFINED) + TurnIcon.entries.drop(2)) Choice(DashText.iconName(i), i == idleIcon) {
                             idleIcon = i; prefs.idleIcon = i; changed()
                         }
                         Text("The dash shows the centre text only beside a picture, so there's always one.",
@@ -176,7 +176,7 @@ fun LayoutScreen(petals: Backdrop) {
                     navLayout, navDim, navCustom, open, { open = it },
                     onPick = { slot, item -> navLayout = navLayout + (slot to item); prefs.navLayout = navLayout; changed() },
                     onDim = { slot -> navDim = if (slot in navDim) navDim - slot else navDim + slot; prefs.navDim = navDim; changed() },
-                    onText = { slot, t -> navCustom = navCustom + (slot to t.take(slot.max)); prefs.navCustom = navCustom; changed() },
+                    onText = { slot, t -> navCustom = navCustom + (slot to t.take(Prefs.CUSTOM_MAX)); prefs.navCustom = navCustom; changed() },
                     last = true, onMode = { mode = it },
                 )
             }
@@ -258,7 +258,7 @@ private fun <I> SlotRows(
         AnimatedVisibility(isOpen) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
                 for (choice in items) Choice(label(choice), choice == item) { onPick(slot, choice) }
-                if (item == customItem) GlassField(petals, custom[slot].orEmpty(), "Your text, ${slot.max} characters") { onText(slot, it) }
+                if (item == customItem) GlassField(petals, custom[slot].orEmpty(), "Your text; past ${slot.max} characters it scrolls") { onText(slot, it) }
                 Choice("Dim this slot", slot in dim, box = true) { onDim(slot) }
             }
         }

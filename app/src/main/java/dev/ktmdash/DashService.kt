@@ -238,7 +238,7 @@ class DashService : Service() {
         f, prefs.navLayout, track, prefs.latinOnly,
         DashText.Phone(battery(), Live.unread.value, Calendar.getInstance().let { "%d:%02d".format(it.get(Calendar.HOUR_OF_DAY), it.get(Calendar.MINUTE)) },
             guide?.route?.trafficDelayS, Live.speedKmh.value),
-        prefs.navDim, prefs.navCustom,
+        prefs.navDim, prefs.navCustom, now() / 1000,
     )
 
     private fun battery() = getSystemService(BatteryManager::class.java)
@@ -305,20 +305,27 @@ class DashService : Service() {
             batteryPct = battery(), unread = Live.unread.value,
             track = track, title = song?.first, artist = song?.second, greet = prefs.greet, latinOnly = prefs.latinOnly,
             layout = prefs.layout, dim = prefs.dim, emote = prefs.emote, icon = prefs.idleIcon, custom = prefs.custom,
+            tick = now() / 1000,
         ))
     }
 
+    private var musicSeen = ""
+
     /** Title and artist of whatever is playing. Readable because the notification listener is enabled. */
     private fun nowPlaying(): Pair<String?, String?>? = runCatching {
-        getSystemService(MediaSessionManager::class.java)
+        val sessions = getSystemService(MediaSessionManager::class.java)
             .getActiveSessions(ComponentName(this, DashNotificationListener::class.java))
-            .firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+        // What the phone reports, logged when it changes: a player that never says "playing" shows here.
+        val seen = sessions.joinToString { "${it.packageName} state ${it.playbackState?.state}" }.ifEmpty { "no media sessions" }
+        if (seen != musicSeen) { musicSeen = seen; Live.log("music: $seen") }
+        (sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_BUFFERING })
             ?.metadata?.let { m ->
                 val title = m.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim()?.ifEmpty { null }
                 val artist = (m.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))?.trim()?.ifEmpty { null }
                 if (title == null && artist == null) null else title to artist
             }
-    }.getOrNull()
+    }.onFailure { if (musicSeen != "refused") { musicSeen = "refused"; Live.log("music: Android refused access ($it)") } }.getOrNull()
 
     private var gpsOn = false
 

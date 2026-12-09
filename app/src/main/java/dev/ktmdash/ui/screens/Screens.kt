@@ -269,7 +269,7 @@ fun DashPreview(f: DashFrame, guidance: Boolean = false, highlight: Slot? = null
                     fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal))
             }
         }
-        f.icon?.let {
+        f.icon?.takeIf { it != TurnIcon.UNDEFINED }?.let {
             val s = h * (160f / 600f)
             TurnGlyph(it, Color.White, s, Modifier.offset(w * (515f / 1447f) - s / 2, h * ((528f - 140f) / 600f) - s / 2)
                 .semantics { contentDescription = DashText.iconName(it) })
