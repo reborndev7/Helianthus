@@ -456,14 +456,16 @@ class DashLink(private val context: Context) {
 
     private fun next() { main.removeCallbacks(opTimeout); busy = false; pump() }
 
-    /** Some phones never call back for a write; don't let one lost callback block the handshake. */
+    /**
+     * The dash answers its first write only once Android has secured the link (1.8 s in
+     * Navigator's field log). Keep waiting like Navigator does, since skipping ahead jams Android's
+     * queue; [stallCheck] drops a link that never answers. An unpaired phone can't secure it: ask to pair.
+     */
     private val opTimeout = Runnable {
-        log("no reply to last write, moving on")
-        // The dash holds writes on a link that isn't encrypted; encryption needs an Android pairing.
+        log("dash slow to answer, still waiting")
         val d = gatt?.device
         if (_state.value == State.HANDSHAKE && d != null && d.bondState == BluetoothDevice.BOND_NONE)
             log("not paired in Android: asking to pair (${if (d.createBond()) "started" else "refused"})")
-        next()
     }
 
     private fun writeDone(uuid: UUID, status: Int) {
@@ -484,10 +486,8 @@ class DashLink(private val context: Context) {
         val ok = when (op) {
             is Op.Write -> {
                 val c = g.findCharacteristic(op.uuid)
-                // This dash never acknowledges write requests (field log 2026-12-09), which leaves
-                // Android waiting and refusing every later write. Skip the acknowledgement where allowed.
-                val type = if (c != null && (c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0)
-                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                // Acknowledged writes, as Navigator sends them: the 250's dash answers each in ~30 ms.
+                val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 if (c == null) false
                 else if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, op.value, type).let { code ->
                     if (code != BluetoothStatusCodes.SUCCESS) log("write code $code"); code == BluetoothStatusCodes.SUCCESS
@@ -531,7 +531,7 @@ class DashLink(private val context: Context) {
         private const val WATCHDOG_MS = 20_000L
         private const val STUCK_CONNECTING_MS = 45_000L
         private const val MTU_WAIT_MS = 3_000L
-        private const val OP_TIMEOUT_MS = 3_000L
+        private const val OP_TIMEOUT_MS = 4_000L
     }
 
     private fun log(s: String) = onLog(s)
