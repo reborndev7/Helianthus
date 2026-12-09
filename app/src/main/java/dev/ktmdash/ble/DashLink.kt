@@ -112,7 +112,7 @@ class DashLink(private val context: Context) {
     private fun dropGatt() {
         gatt?.let { runCatching { it.disconnect() }; runCatching { it.close() } }
         gatt = null; session = null
-        queue.clear(); busy = false
+        queue.clear(); busy = false; main.removeCallbacks(opTimeout)
     }
 
     /**
@@ -342,6 +342,7 @@ class DashLink(private val context: Context) {
                 s.onAuthRequest(value)?.let { write(BccuProtocol.AUTH_REPLY, it) }
                 when (val cmd = s.lastCommand) {
                     BccuSession.M1 -> log("dash opened the handshake, answering")
+                    BccuSession.M1_REPEAT -> log("dash asked again: our answer didn't reach it, resending")
                     BccuProtocol.CMD_HELLO -> if (s.keyPool == null) {
                         _awaitingDash.value = true
                         // The rider now has to accept on the dash (about 30 s in the field).
@@ -352,7 +353,7 @@ class DashLink(private val context: Context) {
                     BccuProtocol.CMD_GENERATE_KEYS -> log("pairing accepted, keys made")
                     BccuSession.UNREADABLE -> { otherApp = true; log("dash sent a message we can't read (${value.size} bytes): another app on this phone answered it") }
                     null -> {}
-                    else -> if (cmd !in 16..31) log("dash sent step $cmd, not expected")
+                    else -> if (cmd !in 16..31) log("dash sent step $cmd, not expected (${value.size} bytes ${value.take(4).joinToString("") { "%02x".format(it) }}…)")
                 }
                 if (!wasAuthenticated && s.authenticated) onAuthenticated(s)
             }
@@ -421,9 +422,13 @@ class DashLink(private val context: Context) {
 
     private fun subscribe(service: UUID, uuid: UUID, indicate: Boolean) { queue.addLast(Op.Subscribe(service, uuid, indicate)); pump() }
 
-    private fun next() { busy = false; pump() }
+    private fun next() { main.removeCallbacks(opTimeout); busy = false; pump() }
+
+    /** Some phones never call back for a write; don't let one lost callback block the handshake. */
+    private val opTimeout = Runnable { log("no reply to last write, moving on"); next() }
 
     private fun writeDone(uuid: UUID, status: Int) {
+        if (uuid == BccuProtocol.AUTH_REPLY || uuid == BccuProtocol.AUTH_REQUEST) log("write to ${uuid.toString().take(8)}: status $status")
         if (status != BluetoothGatt.GATT_SUCCESS) {
             log("dash rejected write to ${uuid.toString().take(8)} (status $status)")
             // 5/8/15/137: encryption failed, so Android's pairing with the dash is stale.
@@ -458,6 +463,7 @@ class DashLink(private val context: Context) {
             }
         }
         if (!ok) { busy = false; log("write to ${op.uuid.toString().take(8)} refused"); main.post(::pump) }
+        else main.postDelayed(opTimeout, OP_TIMEOUT_MS)
     }
 
     private fun BluetoothGatt.findCharacteristic(uuid: UUID) =
@@ -480,6 +486,7 @@ class DashLink(private val context: Context) {
         private const val WATCHDOG_MS = 20_000L
         private const val STUCK_CONNECTING_MS = 45_000L
         private const val MTU_WAIT_MS = 3_000L
+        private const val OP_TIMEOUT_MS = 3_000L
     }
 
     private fun log(s: String) = onLog(s)

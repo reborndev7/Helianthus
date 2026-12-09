@@ -42,6 +42,16 @@ class BccuSessionTest {
         }
     }
 
+    @Test fun repeatedM1GetsTheSameM2() {
+        val dash = FakeDash()
+        val phone = BccuSession()
+        val m2 = phone.onAuthRequest(dash.m1)!!
+        assertArrayEquals(m2, phone.onAuthRequest(dash.m1.copyOf()))
+        assertEquals(BccuSession.M1_REPEAT, phone.lastCommand)
+        dash.receiveM2(m2)
+        assertEquals(BccuProtocol.CMD_HELLO, dash.readCmd(phone.onAuthRequest(dash.send(BccuProtocol.CMD_HELLO))!!))
+    }
+
     @Test fun firstPairingAuthenticatesAndSealsPayloads() {
         val dash = FakeDash()
         val phone = BccuSession()

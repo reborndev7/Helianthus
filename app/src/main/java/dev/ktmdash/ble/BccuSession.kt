@@ -18,6 +18,8 @@ class BccuSession(
 ) {
     var tempIv: ByteArray? = null; private set
     private var tempSecret: ByteArray? = null
+    private var m1: ByteArray? = null
+    private var m2: ByteArray? = null
     var keyPool: List<ByteArray>? = storedPool; private set
     private var activeKey: ByteArray? = null
 
@@ -36,12 +38,15 @@ class BccuSession(
         val secret = tempSecret
         if (iv == null || secret == null) {
             if (value.size < 16) return null
-            val m2 = BccuCrypto.randomNonce()
-            val (newIv, newSecret) = BccuCrypto.computeTempIvAndSecret(value.copyOfRange(0, 16), m2)
+            val nonce = BccuCrypto.randomNonce()
+            val (newIv, newSecret) = BccuCrypto.computeTempIvAndSecret(value.copyOfRange(0, 16), nonce)
             tempIv = newIv; tempSecret = newSecret
+            m1 = value.copyOf(); m2 = nonce
             lastCommand = M1
-            return m2
+            return nonce
         }
+        // The dash resends m1 every ~5 s until our m2 lands: send the same m2 again.
+        if (m1?.contentEquals(value) == true) { lastCommand = M1_REPEAT; return m2 }
         val decrypted = runCatching { BccuCrypto.decryptControl(value, secret, iv) }.getOrNull()
         if (decrypted == null || decrypted.size < 3) { lastCommand = UNREADABLE; return null }
         val cmd = decrypted[2].toInt() and 0xFF
@@ -84,6 +89,8 @@ class BccuSession(
 
     companion object {
         const val M1 = -1
+        /** The dash repeated m1: it never got our m2. */
+        const val M1_REPEAT = -3
         /** A message our temp secret can't read: usually another app answered the dash's m1. */
         const val UNREADABLE = -2
     }
