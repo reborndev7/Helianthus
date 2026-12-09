@@ -13,11 +13,15 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
 import android.bluetooth.le.ScanResult
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
@@ -79,6 +83,32 @@ class DashLink(private val context: Context) {
     /** Handshakes that stalled since the last success; past the first, a stored pool is distrusted. */
     private var recoveries = 0
     private var connectingSince = 0L
+
+    /** Android pairing events for the bike, for the log: the dash wants an encrypted (paired) link. */
+    private val pairingEvents = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            @Suppress("DEPRECATION") val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+            if (d.address != address) return
+            when (i.action) {
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> log("Android pairing: ${bondName(i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1))}")
+                BluetoothDevice.ACTION_PAIRING_REQUEST -> log("Android asks to pair (type ${i.getIntExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, -1)}): accept the prompt on the phone and on the dash")
+            }
+        }
+    }
+
+    init {
+        // ponytail: registered for the app's lifetime (one DashLink per service); unregister if links multiply.
+        ContextCompat.registerReceiver(context, pairingEvents,
+            IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED).apply { addAction(BluetoothDevice.ACTION_PAIRING_REQUEST) },
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    private fun bondName(state: Int) = when (state) {
+        BluetoothDevice.BOND_BONDED -> "paired"
+        BluetoothDevice.BOND_BONDING -> "pairing…"
+        BluetoothDevice.BOND_NONE -> "not paired"
+        else -> "unknown ($state)"
+    }
 
     // ---- lifecycle ----
 
@@ -181,7 +211,7 @@ class DashLink(private val context: Context) {
         lastFrame = null
         _state.value = State.CONNECTING
         connectingSince = System.currentTimeMillis()
-        log("connecting to ${device.name ?: addr}")
+        log("connecting to ${device.name ?: addr} (Android: ${bondName(device.bondState)})")
         if (ktmAppInstalled()) log("KTMconnect is installed: force stop it, or it may answer the dash before us")
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
     }
@@ -392,6 +422,8 @@ class DashLink(private val context: Context) {
         recoveries++
         val name = _bikeName.value ?: "the bike"
         _problem.value = when {
+            adapter?.bondedDevices.orEmpty().none { it.address == address } ->
+                "The phone isn't paired with $name. On the dash open Phone pairing > New Pairing, then tap Connect and accept the pairing prompts on the phone and the dash."
             staleBond -> "Android's pairing with $name is out of date. In phone Settings > Bluetooth, forget $name, then tap Connect again."
             otherApp || ktmAppInstalled() -> "The KTMconnect app is answering the dash first. Settings > Apps > KTMconnect > Force stop (or uninstall it), then tap Connect again."
             _awaitingDash.value -> "The dash didn't confirm. On the dash open Phone pairing > New Pairing, then tap your bike again."
@@ -425,7 +457,14 @@ class DashLink(private val context: Context) {
     private fun next() { main.removeCallbacks(opTimeout); busy = false; pump() }
 
     /** Some phones never call back for a write; don't let one lost callback block the handshake. */
-    private val opTimeout = Runnable { log("no reply to last write, moving on"); next() }
+    private val opTimeout = Runnable {
+        log("no reply to last write, moving on")
+        // The dash holds writes on a link that isn't encrypted; encryption needs an Android pairing.
+        val d = gatt?.device
+        if (_state.value == State.HANDSHAKE && d != null && d.bondState == BluetoothDevice.BOND_NONE)
+            log("not paired in Android: asking to pair (${if (d.createBond()) "started" else "refused"})")
+        next()
+    }
 
     private fun writeDone(uuid: UUID, status: Int) {
         if (uuid == BccuProtocol.AUTH_REPLY || uuid == BccuProtocol.AUTH_REQUEST) log("write to ${uuid.toString().take(8)}: status $status")
