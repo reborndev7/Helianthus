@@ -445,10 +445,16 @@ class DashLink(private val context: Context) {
         val ok = when (op) {
             is Op.Write -> {
                 val c = g.findCharacteristic(op.uuid)
+                // This dash never acknowledges write requests (field log 2026-12-09), which leaves
+                // Android waiting and refusing every later write. Skip the acknowledgement where allowed.
+                val type = if (c != null && (c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0)
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 if (c == null) false
-                else if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, op.value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
+                else if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, op.value, type).let { code ->
+                    if (code != BluetoothStatusCodes.SUCCESS) log("write code $code"); code == BluetoothStatusCodes.SUCCESS
+                }
                 else @Suppress("DEPRECATION") run {
-                    c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT; c.value = op.value; g.writeCharacteristic(c)
+                    c.writeType = type; c.value = op.value; g.writeCharacteristic(c)
                 }
             }
             is Op.Subscribe -> {
