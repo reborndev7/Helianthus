@@ -126,9 +126,17 @@ class DashService : Service() {
         l.start()
     }
 
+    /** The frame before any call overlay, so the panel comes back when the call ends. */
+    private var base: DashFrame? = null
+
     private fun show(f: DashFrame) {
-        Live.frame.value = f
-        link?.show(f)
+        base = f
+        // During a call the dash draws its own call bar over our banner, and a WhatsApp call
+        // gives it no caller ID: the caller also goes in the centre panel, which stays visible.
+        val out = DashText.withCaller(f, call?.name?.let { DashText.sanitize(it, prefs.latinOnly) },
+            guiding = nav != null || guide != null, place = prefs.callPlace)
+        Live.frame.value = out
+        link?.show(out)
     }
 
     /** Guidance update from Maps; null when guidance ended. Ignored while the app routes. */
@@ -145,12 +153,14 @@ class DashService : Service() {
     fun onMessage(sender: String, text: String) {
         Live.lastMessage.value = sender to text
         if (call != null) return // the caller's name keeps the banner
-        banner(DashText.banner(sender, text, Live.speedKmh.value, prefs.senderOnlyMoving, prefs.latinOnly), now() + BANNER_MS)
+        banner(DashText.banner(sender, text, Live.speedKmh.value, prefs.senderOnlyMoving, prefs.latinOnly), now() + prefs.bannerSeconds * 1000L)
     }
 
     /** Call notification posted (or updated); null when it went away. */
     fun onCall(c: Call?) {
         call = c
+        Live.log(if (c == null) "call ended" else "call: ${c.name}")
+        base?.let(::show)
         if (c == null) banner("", 0L)
         else banner(DashText.sanitize(c.name, prefs.latinOnly).take(DashText.BANNER_MAX), Long.MAX_VALUE)
     }
@@ -207,7 +217,7 @@ class DashService : Service() {
         when {
             s.arrived -> {
                 endRoute()
-                banner("Arrived", now() + BANNER_MS, BccuProtocol.NotificationIcon.TARGET_REACHED)
+                banner("Arrived", now() + prefs.bannerSeconds * 1000L, BccuProtocol.NotificationIcon.TARGET_REACHED)
             }
             s.offRoute && now() - lastRouteAt > REROUTE_MS -> {
                 banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
@@ -225,15 +235,16 @@ class DashService : Service() {
     }.getOrNull()
 
     private fun guided(f: DashFrame) = DashText.guided(
-        f, prefs.guidanceInfo, prefs.showEta, prefs.showRemaining, track, prefs.latinOnly,
+        f, prefs.navLayout, track, prefs.latinOnly,
         DashText.Phone(battery(), Live.unread.value, Calendar.getInstance().let { "%d:%02d".format(it.get(Calendar.HOUR_OF_DAY), it.get(Calendar.MINUTE)) },
-            guide?.route?.trafficDelayS),
+            guide?.route?.trafficDelayS, Live.speedKmh.value),
+        prefs.navDim, prefs.navCustom,
     )
 
     private fun battery() = getSystemService(BatteryManager::class.java)
         .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
 
-    private fun wantsTrack() = prefs.guidanceInfo == DashText.Guidance.MUSIC ||
+    private fun wantsTrack() = DashText.NavItem.MUSIC in prefs.navLayout.values ||
         prefs.layout.values.any { it in setOf(DashText.Item.MUSIC, DashText.Item.RIDER, DashText.Item.SONG, DashText.Item.ARTIST) }
 
     // ---- handlebar buttons ----
@@ -293,7 +304,7 @@ class DashService : Service() {
             tripKm = Live.tripKm.value, speedKmh = Live.speedKmh.value,
             batteryPct = battery(), unread = Live.unread.value,
             track = track, title = song?.first, artist = song?.second, greet = prefs.greet, latinOnly = prefs.latinOnly,
-            layout = prefs.layout, dim = prefs.dim, emote = prefs.emote, icon = prefs.idleIcon,
+            layout = prefs.layout, dim = prefs.dim, emote = prefs.emote, icon = prefs.idleIcon, custom = prefs.custom,
         ))
     }
 
@@ -400,7 +411,6 @@ class DashService : Service() {
 
         const val CHANNEL = "dash.link"
         const val NOTIF_ID = 1
-        const val BANNER_MS = 8_000L
         const val DOUBLE_TAP_MS = 350L
         const val ACTION_RELOAD = "dev.ktmdash.RELOAD"
         const val ACTION_DISCOVER = "dev.ktmdash.DISCOVER"

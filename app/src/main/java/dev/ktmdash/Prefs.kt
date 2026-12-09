@@ -34,8 +34,9 @@ class Prefs(ctx: Context) {
     var latinOnly by bool("latinOnly", true)
     var senderOnlyMoving by bool("holdLong", true)
     var greet by bool("greet", true)
-    var showEta by bool("showEta", true)
-    var showRemaining by bool("showRemaining", true)
+    /** Legacy guidance switches, read once into [navLayout]. */
+    private val showEta by bool("showEta", true)
+    private val showRemaining by bool("showRemaining", true)
     var twoWheeler by bool("twoWheeler", true)
     var leftHandRoundabouts by bool("lhRoundabouts", true)
     var buttonsOn by bool("buttonsOn", true)
@@ -53,15 +54,52 @@ class Prefs(ctx: Context) {
         }
         set(v) = sp.edit().apply { v.forEach { (k, item) -> putString("slot_${k.name}", item.name) } }.apply()
 
+    /** The rider's own text per slot, idle card ([DashText.Item.CUSTOM]). */
+    var custom: Map<Slot, String>
+        get() = Slot.entries.associateWith { sp.getString("custom_${it.name}", "") ?: "" }
+        set(v) = sp.edit().apply { v.forEach { (k, t) -> putString("custom_${k.name}", t.take(k.max)) } }.apply()
+
+    /** The rider's own text per slot, during guidance ([DashText.NavItem.CUSTOM]). */
+    var navCustom: Map<Slot, String>
+        get() = Slot.entries.associateWith { sp.getString("navCustom_${it.name}", "") ?: "" }
+        set(v) = sp.edit().apply { v.forEach { (k, t) -> putString("navCustom_${k.name}", t.take(k.max)) } }.apply()
+
     /** Slots sent at half visibility (dimmer on the dash). */
     var dim: Set<Slot>
         get() = sp.getStringSet("dim", emptySet())!!.mapNotNull { runCatching { Slot.valueOf(it) }.getOrNull() }.toSet()
         set(v) = sp.edit().putStringSet("dim", v.map { it.name }.toSet()).apply()
 
-    /** During guidance, what the Info slot shows. */
-    var guidanceInfo: DashText.Guidance
-        get() = runCatching { DashText.Guidance.valueOf(sp.getString("guidanceInfo", null)!!) }.getOrDefault(DashText.Guidance.MANEUVER)
-        set(v) = sp.edit().putString("guidanceInfo", v.name).apply()
+    /**
+     * Guidance: what each dash slot shows. Riders from before per-slot guidance keep their
+     * Info choice and their ETA / distance-left switches.
+     */
+    var navLayout: Map<Slot, DashText.NavItem>
+        get() = Slot.entries.associateWith { slot ->
+            sp.getString("nav_${slot.name}", null)?.let { runCatching { DashText.NavItem.valueOf(it) }.getOrNull() }
+                ?: when (slot) {
+                    Slot.INFO -> sp.getString("guidanceInfo", null)?.let { runCatching { DashText.NavItem.valueOf(it) }.getOrNull() }
+                    Slot.ETA -> DashText.NavItem.OFF.takeIf { !showEta }
+                    Slot.REMAINING -> DashText.NavItem.OFF.takeIf { !showRemaining }
+                    else -> null
+                }
+                ?: DashText.DEFAULT_NAV.getValue(slot)
+        }
+        set(v) = sp.edit().apply { v.forEach { (k, item) -> putString("nav_${k.name}", item.name) } }.apply()
+
+    /** Guidance slots sent at half visibility. */
+    var navDim: Set<Slot>
+        get() = sp.getStringSet("navDim", emptySet())!!.mapNotNull { runCatching { Slot.valueOf(it) }.getOrNull() }.toSet()
+        set(v) = sp.edit().putStringSet("navDim", v.map { it.name }.toSet()).apply()
+
+    /** Where the caller's name shows during a call. */
+    var callPlace: DashText.CallPlace
+        get() = runCatching { DashText.CallPlace.valueOf(sp.getString("callPlace", null)!!) }.getOrDefault(DashText.CallPlace.AUTO)
+        set(v) = sp.edit().putString("callPlace", v.name).apply()
+
+    /** How long a message banner stays up. */
+    var bannerSeconds: Int
+        get() = sp.getInt("bannerSeconds", 8)
+        set(v) = sp.edit().putInt("bannerSeconds", v).apply()
 
     var bannerIcon: BccuProtocol.NotificationIcon
         get() = runCatching { BccuProtocol.NotificationIcon.valueOf(sp.getString("bannerIcon", null)!!) }

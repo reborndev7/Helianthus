@@ -3,6 +3,19 @@ package dev.ktmdash.ui.screens
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.produceState
+import dev.ktmdash.R
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -225,33 +238,66 @@ fun UpdateCard(petals: Backdrop, u: Updater.Update) {
 fun appSettings(ctx: android.content.Context) =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", ctx.packageName, null))
 
-/** Solid replica of the dash centre panel: the dash is not glass. */
+/**
+ * Replica of the 250 Duke Gen 3 TFT: an empty dash frame (res/drawable-nodpi/dash_frame, made from
+ * field photos 2026-12-09) with the app's own parts drawn live where the dash draws them: turn
+ * picture, then one white column, Road (small), Distance (big, bold), Info, flag + ETA, Remaining.
+ * Positions are pixels of the original 1447x1087 frame; the image is cropped to rows 140-740 (the empty info tiles cut off). [highlight] outlines the slot being edited.
+ */
 @Composable
-fun DashPreview(f: DashFrame, guidance: Boolean = false) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.DashBlack)
-            .dashedBorder().padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+fun DashPreview(f: DashFrame, guidance: Boolean = false, highlight: Slot? = null) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().aspectRatio(1447f / 600f).clip(RoundedCornerShape(12.dp)).background(Color.Black).dashedBorder(),
     ) {
-        val saira = T.Body.copy(fontFamily = Saira)
-        fun a(slot: Slot) = if (slot in f.dim) .5f else 1f
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            f.icon?.let { TurnGlyph(it, C.Text, 52.dp, Modifier.semantics { contentDescription = DashText.iconName(it) }); Spacer(Modifier.width(14.dp)) }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(f.distance.ifEmpty { " " }, style = saira.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp),
-                        maxLines = 2, modifier = Modifier.weight(1f).alpha(a(Slot.DISTANCE)))
-                    if (f.info.isNotEmpty()) Text(f.info, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.padding(start = 8.dp).alpha(a(Slot.INFO)))
-                }
-                if (f.road.isNotEmpty()) Text(f.road, style = saira.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = C.OrangeText),
-                    maxLines = 1, modifier = Modifier.alpha(a(Slot.ROAD)))
+        val w = maxWidth; val h = maxHeight
+        Image(painterResource(R.drawable.dash_frame), null, Modifier.fillMaxSize())
+        val sp = with(LocalDensity.current) { { px: Float -> (w * (px / 1447f)).toSp() } }
+        val saira = T.Body.copy(fontFamily = Saira, color = Color.White)
+        // Each line: its text, and the frame pixel row of its centre (from the photos).
+        @Composable fun line(slot: Slot, centreY: Float, sizePx: Float, x: Float = 620f, bold: Boolean = false, flag: Boolean = false) {
+            // ponytail: the dash font draws a slashed zero; Saira has none, so the preview swaps the glyph.
+            val t = f.text(slot).replace('0', '\u00D8').ifEmpty { if (slot == highlight) "(empty)" else return }
+            val size = sp(sizePx)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.offset(w * (x / 1447f), h * ((centreY - 140f) / 600f) - h * (sizePx * .62f / 600f))
+                    .then(if (slot == highlight) Modifier.border(1.5.dp, C.Orange, RoundedCornerShape(4.dp)).padding(horizontal = 3.dp) else Modifier)
+                    .alpha(if (slot in f.dim) .5f else 1f),
+            ) {
+                if (flag) { Flag(w * (30f / 1447f)); Spacer(Modifier.width(w * (3f / 1447f))) }
+                Text(t, maxLines = 1, softWrap = false, style = saira.copy(fontSize = size, lineHeight = size,
+                    fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal))
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (f.eta.isNotEmpty()) Text(if (guidance) "ETA ${f.eta}" else f.eta, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.alpha(a(Slot.ETA)))
-            if (f.remaining.isNotEmpty()) Text(f.remaining, style = saira.copy(fontSize = 13.sp, color = C.Icon), modifier = Modifier.alpha(a(Slot.REMAINING)))
+        f.icon?.let {
+            val s = h * (160f / 600f)
+            TurnGlyph(it, Color.White, s, Modifier.offset(w * (515f / 1447f) - s / 2, h * ((528f - 140f) / 600f) - s / 2)
+                .semantics { contentDescription = DashText.iconName(it) })
         }
+        // The dash's own clock, top left, from the phone (the dash sets its clock from the phone too).
+        val now by produceState(java.util.Calendar.getInstance()) { while (true) { value = java.util.Calendar.getInstance(); kotlinx.coroutines.delay(1_000) } }
+        val hour = now.get(java.util.Calendar.HOUR).let { if (it == 0) 12 else it }
+        val clock = "%d:%02d".format(hour, now.get(java.util.Calendar.MINUTE)).replace('0', '\u00D8')
+        Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.offset(w * (82f / 1447f), h * ((192f - 140f) / 600f))) {
+            Text(clock, style = saira.copy(fontSize = sp(54f), lineHeight = sp(54f), fontWeight = FontWeight.Bold))
+            Text(if (now.get(java.util.Calendar.AM_PM) == 0) "am" else "pm",
+                style = saira.copy(fontSize = sp(44f), lineHeight = sp(54f), fontWeight = FontWeight.Bold))
+        }
+        line(Slot.ROAD, 410f, 40f)
+        line(Slot.DISTANCE, 515f, 50f, bold = true)
+        line(Slot.INFO, 566f, 42f)
+        line(Slot.ETA, 607f, 42f, flag = true)
+        line(Slot.REMAINING, 650f, 42f, x = 668f)
     }
+}
+
+/** The dash's chequered flag before the ETA. */
+@Composable
+private fun Flag(width: Dp) = Canvas(Modifier.size(width, width * 1.15f)) {
+    val c = size.width / 4
+    for (x in 0 until 4) for (y in 0 until 3) if ((x + y) % 2 == 0)
+        drawRect(Color.White, Offset(x * c, y * c), Size(c, c))
+    drawRect(Color.White, Offset(0f, 0f), Size(1.dp.toPx(), size.height))
 }
 
 private fun Modifier.dashedBorder() = drawWithContent {

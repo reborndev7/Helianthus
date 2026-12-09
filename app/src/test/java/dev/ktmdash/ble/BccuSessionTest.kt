@@ -129,6 +129,12 @@ class BccuSessionTest {
         assertEquals(listOf(BccuProtocol.ETA), a.copy(dim = setOf(Slot.ETA)).writesSince(a).map { it.first })
     }
 
+    @Test fun emptyEtaIsSentAsABlankNotHidden() {
+        // The dash ignores "off" on ETA and draws 88:88, so an empty ETA goes out as a visible blank.
+        val eta = DashFrame(road = "Dev").writesSince(null).first { it.first == BccuProtocol.ETA }.second
+        assertArrayEquals(byteArrayOf(BccuProtocol.Visibility.FULL.binary.toByte(), ' '.code.toByte()), eta)
+    }
+
     @Test fun slotTextIsCutToProtocolLimits() {
         // Road slot holds 32 characters; longer text ends in "..." (upstream behaviour).
         val p = BccuProtocol.buildTurnRoadPayload("A".repeat(40))

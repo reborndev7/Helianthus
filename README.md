@@ -47,7 +47,14 @@ GEOAPIFY_KEY=...        # Free tier, 3,000 calls a day, no card.
 ```
 
 Unit tests cover the handshake against a simulated dash, frame diffing, Maps
-notification parsing and the search fallback. The BLE link itself needs the bike.
+notification parsing and the search fallback. The BLE link itself needs the bike or the emulator below.
+
+## Testing without the bike
+
+`swift tools/dash-emulator.swift` turns a Mac into a Gen 3 dash over real Bluetooth: it advertises
+as `KTM-EMU`, runs the dash side of the handshake and prints every slot the app writes. `--no-ack`
+reproduces the field fault where the dash never acknowledges writes; `--forget` makes it pair afresh;
+`--check` self-tests the crypto. macOS asks once to allow Bluetooth for Terminal.
 
 ## Releases
 

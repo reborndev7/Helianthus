@@ -21,8 +21,9 @@ object DashText {
     /** What an idle-card slot can show. */
     enum class Item(val label: String) {
         OFF("Nothing"), CLOCK("Clock"), DATE("Date"), TRIP("Trip distance"), SPEED("Speed"),
-        BATTERY("Phone battery"), MESSAGES("Unread messages"), RIDER("Greeting, then music, then name"), NAME("Your name"),
-        MUSIC("Now playing"), SONG("Song title"), ARTIST("Artist"), EMOTE("Emote"),
+        BATTERY("Phone battery"), MESSAGES("Unread messages"), RIDER("Music, else good morning / evening"), NAME("Your name"),
+        GREETING("Greeting by time of day"),
+        MUSIC("Now playing"), SONG("Song title"), ARTIST("Artist"), EMOTE("Emote"), CUSTOM("Your own text"),
     }
 
     /**
@@ -59,6 +60,8 @@ object DashText {
         val dim: Set<Slot> = emptySet(),
         val emote: String = "",
         val icon: BccuProtocol.TurnIcon = BccuProtocol.TurnIcon.PASS_STATION,
+        /** The rider's own text for slots set to [Item.CUSTOM]. */
+        val custom: Map<Slot, String> = emptyMap(),
     )
 
     fun greeting(hour: Int, name: String): String {
@@ -69,6 +72,17 @@ object DashText {
             else -> "Good evening"
         }
         return "$part, ${name.trim().ifEmpty { "Rider" }}"
+    }
+
+    /** "Good afternoon" where it fits, else a short form for the 8-character slots ("Good day"). */
+    fun timeGreeting(hour: Int, max: Int): String {
+        val (full, short) = when (hour) {
+            in 0..4 -> "Ride safe" to "Ride on"
+            in 5..11 -> "Good morning" to "Morning"
+            in 12..16 -> "Good afternoon" to "Good day"
+            else -> "Good evening" to "Evening"
+        }
+        return if (full.length <= max) full else short
     }
 
     fun emote(tripKm: Int) = if (tripKm >= 100) "\\m/" else "(^_^)"
@@ -92,13 +106,16 @@ object DashText {
                 // Another slot already has the song: this one carries the artist instead of repeating it.
                 splitMusic(i) && !i.artist.isNullOrBlank() -> i.artist
                 !i.track.isNullOrBlank() -> i.track
-                else -> name
+                // Nothing playing: "Good evening", not the name, which the big line often carries already.
+                else -> timeGreeting(i.hour, max)
             }
             Item.NAME -> name
+            Item.GREETING -> timeGreeting(i.hour, max)
             Item.MUSIC -> (if (splitMusic(i)) i.title?.ifBlank { null } else null) ?: i.track.orEmpty()
             Item.SONG -> i.title?.ifBlank { null } ?: i.track.orEmpty()
             Item.ARTIST -> i.artist.orEmpty()
             Item.EMOTE -> i.emote.trim().ifEmpty { emote(i.tripKm) }
+            Item.CUSTOM -> "" // per slot, filled in idle()
         }
     }
 
@@ -116,12 +133,47 @@ object DashText {
     }
 
     /** The idle card: each slot filled from the rider's layout, cut the way the dash cuts it. */
-    fun idle(i: Idle): DashFrame = DashFrame.of(
-        Slot.entries.associateWith { slot -> fit(sanitize(value(i.layout[slot] ?: Item.OFF, i, slot.max), i.latinOnly), slot.max) },
+    fun idle(i: Idle): DashFrame {
+        val texts = Slot.entries.associateWith { slot ->
+            val item = i.layout[slot] ?: Item.OFF
+            fit(sanitize(if (item == Item.CUSTOM) i.custom[slot].orEmpty() else value(item, i, slot.max), i.latinOnly), slot.max)
+        }
+        // The same text in two slots (e.g. the name as Distance and Road) shows once, in the bigger slot.
+        val keep = texts.entries.filter { it.value.isNotEmpty() }.groupBy { it.value }.values.map { same -> same.maxBy { it.key.max }.key }.toSet()
+        return DashFrame.of(texts.mapValues { (slot, t) -> if (slot in keep) t else "" },
         // The dash draws the centre text only while a turn icon shows (field-tested in KTM-Nav-GEN3).
         icon = i.icon,
         dim = i.dim,
     )
+    }
+
+    /** Where the caller's name goes while a call is on. The banner always carries it too. */
+    enum class CallPlace(val label: String) {
+        AUTO("Automatic"), DISTANCE(Slot.DISTANCE.where), INFO(Slot.INFO.where),
+        ROAD(Slot.ROAD.where), ETA(Slot.ETA.where), REMAINING(Slot.REMAINING.where), BANNER("Banner only"),
+    }
+
+    /**
+     * The caller in the centre panel. The dash draws its own call bar over the banner during a
+     * Bluetooth call, and a WhatsApp call gives it no caller ID, so the panel is where it's seen.
+     */
+    fun withCaller(f: DashFrame, caller: String?, guiding: Boolean, place: CallPlace = CallPlace.AUTO): DashFrame {
+        if (caller.isNullOrBlank()) return f
+        val slot = when (place) {
+            CallPlace.AUTO -> if (guiding) Slot.INFO else Slot.ROAD
+            CallPlace.ROAD -> Slot.ROAD
+            CallPlace.INFO -> Slot.INFO
+            CallPlace.DISTANCE -> Slot.DISTANCE
+            CallPlace.ETA -> Slot.ETA
+            CallPlace.REMAINING -> Slot.REMAINING
+            CallPlace.BANNER -> return f
+        }
+        val t = fit(caller, slot.max)
+        return when (slot) {
+            Slot.DISTANCE -> f.copy(distance = t); Slot.INFO -> f.copy(info = t); Slot.ROAD -> f.copy(road = t)
+            Slot.ETA -> f.copy(eta = t); Slot.REMAINING -> f.copy(remaining = t)
+        }
+    }
 
     /** A readable name for a dash icon, for pickers. */
     fun iconName(i: BccuProtocol.TurnIcon): String {
@@ -159,33 +211,49 @@ object DashText {
         else -> "Traffic +${(delayS / 60).toInt()} min"
     }
 
-    /** During guidance, what the Info slot shows. */
-    enum class Guidance(val label: String) {
-        MANEUVER("Turn, in words"), TRAFFIC("Traffic, then the turn"), MUSIC("Now playing"), BATTERY("Phone battery"),
-        MESSAGES("Unread messages"), CLOCK("Clock"), OFF("Nothing"),
+    /** What a slot can show during guidance: the route's own parts, or phone details. */
+    enum class NavItem(val label: String) {
+        TURN_DISTANCE("Distance to the turn"), ROAD("Road name"), MANEUVER("Turn, in words"),
+        TRAFFIC("Traffic, then the turn"), ETA("Arrival time"), REMAINING("Distance left"),
+        MUSIC("Now playing"), BATTERY("Phone battery"), MESSAGES("Unread messages"), CLOCK("Clock"),
+        SPEED("Speed"), CUSTOM("Your own text"), OFF("Nothing"),
     }
 
-    /** Phone details a guidance frame can carry in its Info slot. */
-    data class Phone(val batteryPct: Int? = null, val unread: Int = 0, val clock: String = "", val trafficDelayS: Double? = null)
-
-    /** A guidance frame as the rider set it up: Info content, and whether ETA and remaining show. */
-    fun guided(
-        f: DashFrame, info: Guidance, showEta: Boolean, showRemaining: Boolean, track: String?, latinOnly: Boolean,
-        phone: Phone = Phone(),
-    ) = f.copy(
-        info = when (info) {
-            Guidance.MANEUVER -> f.icon?.let(NavParse::label).orEmpty()
-            // Traffic needs an in-app route with Google; Maps guidance doesn't say, so the turn shows.
-            Guidance.TRAFFIC -> traffic(phone.trafficDelayS) ?: f.icon?.let(NavParse::label).orEmpty()
-            Guidance.MUSIC -> sanitize(track.orEmpty(), latinOnly)
-            Guidance.BATTERY -> phone.batteryPct?.let { "Phone $it%" }.orEmpty()
-            Guidance.MESSAGES -> unread(phone.unread)
-            Guidance.CLOCK -> phone.clock
-            Guidance.OFF -> ""
-        },
-        eta = if (showEta) f.eta else "",
-        remaining = if (showRemaining) f.remaining else "",
+    /** The guidance layout KTM's own app uses. */
+    val DEFAULT_NAV = mapOf(
+        Slot.DISTANCE to NavItem.TURN_DISTANCE, Slot.INFO to NavItem.MANEUVER, Slot.ROAD to NavItem.ROAD,
+        Slot.ETA to NavItem.ETA, Slot.REMAINING to NavItem.REMAINING,
     )
+
+    /** Phone details a guidance frame can carry. */
+    data class Phone(
+        val batteryPct: Int? = null, val unread: Int = 0, val clock: String = "", val trafficDelayS: Double? = null,
+        val speedKmh: Int = 0,
+    )
+
+    /** A guidance frame laid out the way the rider set it up, slot by slot. */
+    fun guided(
+        f: DashFrame, layout: Map<Slot, NavItem>, track: String?, latinOnly: Boolean,
+        phone: Phone = Phone(), dim: Set<Slot> = emptySet(), custom: Map<Slot, String> = emptyMap(),
+    ): DashFrame {
+        fun value(item: NavItem, slot: Slot): String = when (item) {
+            NavItem.TURN_DISTANCE -> f.distance
+            NavItem.ROAD -> f.road
+            NavItem.ETA -> f.eta
+            NavItem.REMAINING -> f.remaining
+            NavItem.MANEUVER -> f.icon?.let(NavParse::label).orEmpty()
+            // Traffic needs an in-app route with Google; Maps guidance doesn't say, so the turn shows.
+            NavItem.TRAFFIC -> traffic(phone.trafficDelayS) ?: f.icon?.let(NavParse::label).orEmpty()
+            NavItem.MUSIC -> sanitize(track.orEmpty(), latinOnly)
+            NavItem.BATTERY -> phone.batteryPct?.let { "Phone $it%".takeIf { s -> s.length <= slot.max } ?: "$it%" }.orEmpty()
+            NavItem.MESSAGES -> unread(phone.unread, slot.max)
+            NavItem.CLOCK -> phone.clock
+            NavItem.SPEED -> "${phone.speedKmh} km/h"
+            NavItem.CUSTOM -> sanitize(custom[slot].orEmpty(), latinOnly)
+            NavItem.OFF -> ""
+        }
+        return DashFrame.of(Slot.entries.associateWith { fit(value(layout[it] ?: NavItem.OFF, it), it.max) }, f.icon, dim)
+    }
 
     /** "Sender: text" cut to 16; sender only when moving and the line would be cut. */
     fun banner(sender: String, text: String, speedKmh: Int, senderOnlyMoving: Boolean, latinOnly: Boolean): String {

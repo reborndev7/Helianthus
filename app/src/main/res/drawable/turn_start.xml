@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="100dp" android:height="100dp" android:viewportWidth="100" android:viewportHeight="100">
+  <path android:fillColor="#FFFFFFFF" android:pathData="M22.0,82.0a13.0,13.0 0 1,0 26.0,0a13.0,13.0 0 1,0 -26.0,0z"/>
+  <path android:fillColor="#FFFFFFFF" android:pathData="M41.090 83.000 L41.090 69.016 L41.119 68.072 L41.203 67.199 L41.340 66.375 L41.527 65.595 L41.764 64.852 L42.050 64.140 L42.388 63.450 L42.782 62.778 L43.236 62.117 L43.757 61.464 L44.350 60.817 L45.036 60.161 L53.139 52.869 L54.281 51.792 L55.361 50.673 L56.363 49.518 L57.286 48.323 L58.126 47.086 L58.875 45.804 L59.528 44.477 L60.078 43.106 L60.515 41.697 L60.833 40.254 L61.025 38.789 L61.090 37.344 L61.090 30.360 L48.910 30.360 L48.910 37.280 L48.892 37.727 L48.837 38.143 L48.742 38.573 L48.601 39.027 L48.407 39.510 L48.152 40.028 L47.828 40.581 L47.428 41.170 L46.947 41.792 L46.381 42.444 L45.725 43.123 L44.969 43.835 L36.857 51.135 L35.643 52.300 L34.502 53.547 L33.453 54.862 L32.504 56.243 L31.659 57.685 L30.923 59.184 L30.301 60.734 L29.794 62.327 L29.403 63.956 L29.127 65.615 L28.964 67.298 L28.910 68.984 L28.910 83.000Z"/>
+  <group android:translateX="55.0" android:translateY="6.0">
+    <group android:rotation="0.0" android:pivotX="0" android:pivotY="0">
+      <group android:scaleX="0.87" android:scaleY="0.87">
+          <path android:fillColor="#FFFFFFFF" android:pathData="M-1.6 1.4 Q0 -1 1.6 1.4 L21.6 29.9 Q23.8 33.4 19.9 33.4 H-19.9 Q-23.8 33.4 -21.6 29.9Z"/>
+      </group>
+    </group>
+  </group>
+</vector>

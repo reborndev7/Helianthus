@@ -1,5 +1,6 @@
 package dev.ktmdash
 
+import dev.ktmdash.ble.DashFrame
 import dev.ktmdash.ble.Slot
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -20,7 +21,7 @@ class DashTextTest {
         assertEquals("Good evening, Deb", f.road)
         assertEquals("", f.eta)
         assertEquals("(^_^)", f.remaining)
-        assertEquals("Deb", DashText.idle(i.copy(sinceLinkMs = 60_000)).road)
+        assertEquals("Good evening", DashText.idle(i.copy(sinceLinkMs = 60_000)).road)
         assertEquals("Song - Artist", DashText.idle(i.copy(sinceLinkMs = 60_000, track = "Song - Artist")).road)
     }
 
@@ -41,11 +42,19 @@ class DashTextTest {
 
     @Test fun guidanceOptions() {
         val f = dev.ktmdash.ble.DashFrame(dev.ktmdash.ble.BccuProtocol.TurnIcon.QUITE_RIGHT, "400 m", "", "Outer Ring Rd", "11:09", "12.4 km")
-        val g = DashText.guided(f, DashText.Guidance.MANEUVER, showEta = true, showRemaining = false, track = null, latinOnly = true)
+        val g = DashText.guided(f, nav(Slot.REMAINING to DashText.NavItem.OFF), track = null, latinOnly = true)
+        assertEquals("400 m", g.distance)
         assertEquals("Turn right", g.info)
+        assertEquals("Outer Ring Rd", g.road)
         assertEquals("11:09", g.eta)
         assertEquals("", g.remaining)
-        assertEquals("Song", DashText.guided(f, DashText.Guidance.MUSIC, true, true, "Song", true).info)
+        assertEquals("Song", DashText.guided(f, nav(Slot.INFO to DashText.NavItem.MUSIC), "Song", true).info)
+        // Any slot takes any item: the clock where the road was, the road in Info.
+        val swapped = DashText.guided(f, nav(Slot.ROAD to DashText.NavItem.CLOCK, Slot.INFO to DashText.NavItem.ROAD), null, true,
+            DashText.Phone(clock = "10:41"), dim = setOf(Slot.INFO))
+        assertEquals("10:41", swapped.road)
+        assertEquals("Outer Ring Rd", swapped.info)
+        assertEquals(setOf(Slot.INFO), swapped.dim)
     }
 
     @Test fun bannerCutsTo16AndHoldsLongTextWhileMoving() {
@@ -72,14 +81,58 @@ class DashTextTest {
     @Test fun phoneDetailsWhileNavigating() {
         val f = dev.ktmdash.ble.DashFrame(dev.ktmdash.ble.BccuProtocol.TurnIcon.QUITE_RIGHT, "400 m", "", "ORR", "11:09", "12 km")
         val phone = DashText.Phone(batteryPct = 64, unread = 3, clock = "10:41", trafficDelayS = 420.0)
-        assertEquals("Phone 64%", DashText.guided(f, DashText.Guidance.BATTERY, true, true, null, true, phone).info)
-        assertEquals("3 unread", DashText.guided(f, DashText.Guidance.MESSAGES, true, true, null, true, phone).info)
-        assertEquals("Traffic +7 min", DashText.guided(f, DashText.Guidance.TRAFFIC, true, true, null, true, phone).info)
-        assertEquals("Turn right", DashText.guided(f, DashText.Guidance.TRAFFIC, true, true, null, true, DashText.Phone()).info)
+        assertEquals("Phone 64%", DashText.guided(f, nav(Slot.INFO to DashText.NavItem.BATTERY), null, true, phone).info)
+        assertEquals("64%", DashText.guided(f, nav(Slot.ETA to DashText.NavItem.BATTERY), null, true, phone).eta) // 8 wide
+        assertEquals("3 unread", DashText.guided(f, nav(Slot.INFO to DashText.NavItem.MESSAGES), null, true, phone).info)
+        assertEquals("Traffic +7 min", DashText.guided(f, nav(Slot.INFO to DashText.NavItem.TRAFFIC), null, true, phone).info)
+        assertEquals("Turn right", DashText.guided(f, nav(Slot.INFO to DashText.NavItem.TRAFFIC), null, true, DashText.Phone()).info)
     }
 
     @Test fun unreadFitsNarrowSlots() {
         assertEquals("", DashText.unread(0))
         assertEquals("12 msgs", DashText.unread(12, 8))
+    }
+
+    @Test fun sameTextShowsOnceInTheBiggerSlot() {
+        val f = DashText.idle(DashText.Idle(hour = 20, minute = 0, name = "Dev",
+            layout = mapOf(Slot.DISTANCE to DashText.Item.NAME, Slot.ROAD to DashText.Item.NAME)))
+        assertEquals("", f.distance)
+        assertEquals("Dev", f.road)
+    }
+
+    @Test fun callerTakesRoadWhenIdleAndInfoWhileGuiding() {
+        val idle = DashFrame(road = "Dev", info = "Trip 0 km")
+        assertEquals("Asha Rao", DashText.withCaller(idle, "Asha Rao", guiding = false).road)
+        val nav = DashFrame(road = "Outer Ring Road", info = "Turn right")
+        val g = DashText.withCaller(nav, "Asha Rao", guiding = true)
+        assertEquals("Outer Ring Road", g.road)
+        assertEquals("Asha Rao", g.info)
+        assertEquals(idle, DashText.withCaller(idle, null, guiding = false))
+        assertEquals("Asha Rao", DashText.withCaller(nav, "Asha Rao", guiding = true, place = DashText.CallPlace.ROAD).road)
+        assertEquals("Ashwi...", DashText.withCaller(idle, "Ashwini Rao", guiding = false, place = DashText.CallPlace.DISTANCE).distance)
+        assertEquals(idle, DashText.withCaller(idle, "Asha Rao", guiding = false, place = DashText.CallPlace.BANNER))
+    }
+
+    private fun nav(vararg change: Pair<Slot, DashText.NavItem>) = DashText.DEFAULT_NAV + change
+
+    @Test fun ownTextInAnySlot() {
+        val idle = DashText.idle(DashText.Idle(hour = 9, minute = 0, name = "Deb",
+            layout = DashText.DEFAULT_LAYOUT + (Slot.ETA to DashText.Item.CUSTOM), custom = mapOf(Slot.ETA to "Duke 250")))
+        assertEquals("Duke 250", idle.eta)
+        val f = DashFrame(dev.ktmdash.ble.BccuProtocol.TurnIcon.QUITE_RIGHT, "400 m", "", "ORR", "11:09", "12 km")
+        val g = DashText.guided(f, DashText.DEFAULT_NAV + (Slot.INFO to DashText.NavItem.CUSTOM), null, true,
+            custom = mapOf(Slot.INFO to "Ride to Nandi"))
+        assertEquals("Ride to Nandi", g.info)
+        assertEquals("Asha", DashText.withCaller(DashFrame(eta = "11:09"), "Asha", false, DashText.CallPlace.ETA).eta)
+        assertEquals("Asha", DashText.withCaller(DashFrame(), "Asha", false, DashText.CallPlace.REMAINING).remaining)
+    }
+
+    @Test fun greetingByTimeFitsTheSlot() {
+        val f = DashText.idle(DashText.Idle(hour = 14, minute = 0, name = "Dev",
+            layout = DashText.DEFAULT_LAYOUT + (Slot.DISTANCE to DashText.Item.GREETING) + (Slot.INFO to DashText.Item.GREETING) + (Slot.ROAD to DashText.Item.OFF)))
+        assertEquals("Good day", f.distance)       // 8 characters
+        assertEquals("Good afternoon", f.info)     // 16 characters
+        assertEquals("Morning", DashText.timeGreeting(9, 8))
+        assertEquals("Evening", DashText.timeGreeting(19, 8))
     }
 }

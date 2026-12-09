@@ -3,12 +3,19 @@ package dev.ktmdash.ble
 import java.util.UUID
 
 /** The five text slots of the dash centre panel, with their protocol character limits. */
-enum class Slot(val label: String, val max: Int) {
-    DISTANCE("Distance", BccuProtocol.TURN_DISTANCE_MAX),
-    INFO("Info", BccuProtocol.TURN_INFO_MAX),
-    ROAD("Road", BccuProtocol.TURN_ROAD_MAX),
-    ETA("ETA", BccuProtocol.ETA_MAX),
-    REMAINING("Remaining", BccuProtocol.REMAINING_DISTANCE_MAX),
+/** [where] names the slot by its place on the dash, for riders; [label] is KTM's own name. */
+enum class Slot(val label: String, val max: Int, val where: String) {
+    // Top to bottom beside the turn arrow, as a 250 Duke Gen 3 draws them (field photos 2026-12-09).
+    DISTANCE("Distance", BccuProtocol.TURN_DISTANCE_MAX, "2. Big bold line"),
+    INFO("Info", BccuProtocol.TURN_INFO_MAX, "3. Line under the big one"),
+    ROAD("Road", BccuProtocol.TURN_ROAD_MAX, "1. Small top line"),
+    ETA("ETA", BccuProtocol.ETA_MAX, "4. Flag line"),
+    REMAINING("Remaining", BccuProtocol.REMAINING_DISTANCE_MAX, "5. Bottom line");
+
+    companion object {
+        /** Top to bottom on the dash. */
+        val ON_DASH = listOf(ROAD, DISTANCE, INFO, ETA, REMAINING)
+    }
 }
 
 /**
@@ -37,8 +44,9 @@ data class DashFrame(
             if (icon == null) BccuProtocol.Visibility.OFF else BccuProtocol.Visibility.FULL,
         )
         for (slot in Slot.entries) {
-            val t = text(slot)
-            if (previous != null && previous.text(slot) == t && (slot in previous.dim) == (slot in dim)) continue
+            if (previous != null && previous.text(slot) == text(slot) && (slot in previous.dim) == (slot in dim)) continue
+            // The dash ignores "off" on ETA and draws an "88:88" placeholder: a blank shows nothing instead.
+            val t = if (slot == Slot.ETA && text(slot).isEmpty()) " " else text(slot)
             val vis = when {
                 t.isEmpty() -> BccuProtocol.Visibility.OFF
                 slot in dim -> BccuProtocol.Visibility.HALF

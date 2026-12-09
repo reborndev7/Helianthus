@@ -1,5 +1,10 @@
 package dev.ktmdash.ui
 
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.remember
+import androidx.compose.material3.Icon
+import android.annotation.SuppressLint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -24,8 +29,14 @@ import kotlin.math.sin
  * direction, the roundabout exit and the lane side match what the dash will show.
  */
 @Composable
-fun TurnGlyph(icon: TurnIcon, color: Color, size: Dp = 56.dp, modifier: Modifier = Modifier) =
-    Canvas(modifier.size(size)) { drawTurn(icon, color) }
+fun TurnGlyph(icon: TurnIcon, color: Color, size: Dp = 56.dp, modifier: Modifier = Modifier) {
+    // Drawn to match the dash's own arrows (docs/dash-reference/icons, converted by tools/svg2vd.py).
+    val ctx = LocalContext.current
+    @SuppressLint("DiscouragedApi")
+    val id = remember(icon) { ctx.resources.getIdentifier("turn_${icon.name.lowercase()}", "drawable", ctx.packageName) }
+    if (id != 0) Icon(painterResource(id), null, modifier.size(size), tint = color)
+    else Canvas(modifier.size(size)) { drawTurn(icon, color) }
+}
 
 private fun DrawScope.drawTurn(icon: TurnIcon, color: Color) {
     val w = size.minDimension
