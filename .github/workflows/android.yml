@@ -4,6 +4,13 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    # Docs, design previews and the like don't change the APK.
+    paths: [app/**, gradle/**, '*.gradle.kts', gradle.properties, .github/workflows/android.yml]
+
+# A newer push replaces a build still running.
+concurrency:
+  group: android
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -44,7 +51,8 @@ jobs:
         run: |
           # Version codes start at 200 (local builds use 1) so CI builds always install over them.
           export VERSION_CODE=$((GITHUB_RUN_NUMBER + 200))
-          ./gradlew testDebugUnitTest :app:assembleRelease
+          # Release tests reuse the release compile; debug tests would compile the app twice.
+          ./gradlew testReleaseUnitTest :app:assembleRelease
           cp app/build/outputs/apk/release/app-release.apk helianthus.apk
 
       - uses: actions/upload-artifact@v7
