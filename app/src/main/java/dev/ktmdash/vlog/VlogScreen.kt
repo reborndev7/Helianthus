@@ -1,0 +1,145 @@
+package dev.ktmdash.vlog
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
+import android.view.TextureView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.ktmdash.ui.C
+import dev.ktmdash.ui.OrangeButton
+import dev.ktmdash.ui.T
+import dev.ktmdash.ui.liquidPress
+import kotlinx.coroutines.delay
+
+/** Record a vlog: helmet mic when one is connected, stabilizer, ultra-wide or main lens. Saves to Movies/Helianthus. */
+@Composable
+fun VlogScreen() {
+    val ctx = LocalContext.current
+    val needed = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+    fun granted() = needed.all { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+    var allowed by remember { mutableStateOf(granted()) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { allowed = granted() }
+    LaunchedEffect(Unit) { if (!allowed) ask.launch(needed) }
+
+    if (!allowed) {
+        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+            Text("The recorder needs the camera and the microphone.", style = T.Body)
+            OrangeButton("Allow", Modifier.padding(top = 16.dp)) { ask.launch(needed) }
+        }
+        return
+    }
+
+    val cam = remember { VlogCamera(ctx) }
+    DisposableEffect(Unit) { onDispose { cam.release() } }
+    val recording by cam.recording.collectAsState()
+    val problem by cam.problem.collectAsState()
+    var lens by remember { mutableStateOf(cam.current) }
+    var stabilize by remember { mutableStateOf(true) }
+    var helmet by remember { mutableStateOf(cam.helmetAvailable()) }
+    var seconds by remember { mutableStateOf(0) }
+    LaunchedEffect(recording) { seconds = 0; while (recording) { delay(1_000); seconds++ } }
+    // A helmet can join or drop while the screen is open.
+    LaunchedEffect(recording) { while (!recording) { if (!cam.helmetAvailable()) helmet = false; delay(2_000) } }
+    // Keep the screen on while recording.
+    val host = LocalView.current
+    DisposableEffect(recording) { host.keepScreenOn = recording; onDispose { host.keepScreenOn = false } }
+
+    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 108.dp)) {
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            AndroidView(
+                factory = { c ->
+                    TextureView(c).apply {
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) = cam.open(t)
+                            override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = Unit
+                            override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean { cam.close(); return true }
+                            override fun onSurfaceTextureUpdated(t: SurfaceTexture) = Unit
+                        }
+                    }
+                },
+                // The camera's frame, upright on a phone held upright.
+                modifier = Modifier.aspectRatio(cam.aspect).clip(RoundedCornerShape(16.dp))
+                    .then(if (recording) Modifier.border(2.dp, Color(0xFFE5484D), RoundedCornerShape(16.dp)) else Modifier),
+            )
+            if (recording) Text("● %d:%02d".format(seconds / 60, seconds % 60),
+                style = T.Body.copy(color = Color.White, fontSize = 15.sp),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp))
+        }
+        problem?.let { Text(it, style = T.Sub.copy(color = C.OrangeText), modifier = Modifier.padding(top = 8.dp)) }
+
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (l in cam.lenses) Chip(l.label, l == lens) {
+                if (cam.use(l)) lens = l else cam.problem.value = "Stop recording to switch to this lens."
+            }
+            if (cam.canStabilize()) Chip(if (stabilize) "Stabilizer on" else "Stabilizer off", stabilize) {
+                stabilize = !stabilize; cam.stabilizer(stabilize)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val haveHelmet = cam.helmetAvailable()
+            Chip(if (helmet && haveHelmet) "Helmet mic" else "Phone mic", helmet && haveHelmet, enabled = !recording) {
+                if (!haveHelmet) cam.problem.value = "No Bluetooth helmet connected. Connect it, then tap again."
+                else { helmet = !helmet; cam.problem.value = null }
+            }
+            Box(Modifier.weight(1f))
+            // Record / stop.
+            Box(
+                Modifier.size(64.dp).clip(CircleShape).border(3.dp, Color.White, CircleShape)
+                    .liquidPress(corner = 32.dp) { cam.problem.value = null; if (recording) cam.stop() else cam.start(helmet && cam.helmetAvailable()) }
+                    .semantics { contentDescription = if (recording) "Stop recording" else "Start recording" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(if (recording) 24.dp else 48.dp).clip(if (recording) RoundedCornerShape(4.dp) else CircleShape).background(Color(0xFFE5484D)))
+            }
+        }
+        Text(if (helmet && cam.helmetAvailable()) "Helmet sound comes over the call link: clear speech, phone-call quality. Music in the helmet pauses while recording."
+            else "Videos save to Movies/Helianthus.",
+            style = T.Sub.copy(color = C.Faint, lineHeight = 17.sp), modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun Chip(text: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) = Box(
+    Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp))
+        .background(if (on) C.Orange.copy(alpha = .22f) else Color.White.copy(alpha = .07f))
+        .border(1.dp, if (on) C.Orange else Color.White.copy(alpha = .16f), RoundedCornerShape(20.dp))
+        .liquidPress(enabled, corner = 20.dp, onClick = onClick).padding(horizontal = 14.dp),
+    contentAlignment = Alignment.Center,
+) { Text(text, style = T.Body.copy(fontSize = 14.sp, color = if (on) C.OrangeText else C.Soft)) }

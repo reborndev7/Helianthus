@@ -141,7 +141,16 @@ class DashService : Service() {
             l.state.collect {
                 Live.link.value = it
                 Live.log("link ${it.name.lowercase()}")
-                if (it == DashLink.State.CONNECTED) { linkedAt = now(); Live.frame.value.let { f -> l.show(f) } }
+                if (it == DashLink.State.CONNECTED) {
+                    linkedAt = now(); Live.frame.value.let { f -> l.show(f) }
+                    // A name saved for another device (a test dash, an earlier bike) doesn't carry over.
+                    val here = l.knownAddress
+                    if (prefs.bikeName != null && here != null && !here.equals(prefs.bikeNameFor, ignoreCase = true)) {
+                        Live.log("saved name \"${prefs.bikeName}\" was for another device; dropped")
+                        prefs.bikeName = null
+                    }
+                    Live.bikeLabel.value = prefs.bikeName ?: l.bikeName.value
+                }
             }
         }
         scope.launch { l.bikeName.collect { Live.bike.value = it } }
@@ -229,7 +238,7 @@ class DashService : Service() {
         if (!quiet) Live.routeNote.value = "Finding a route"
         routing = scope.launch {
             val from = Live.here.value ?: lastKnown()
-            val r = from?.let { withContext(Dispatchers.IO) { router.route(it, to, prefs.twoWheeler, prefs.leftHandRoundabouts) } }
+            val r = from?.let { withContext(Dispatchers.IO) { router.route(it, to, prefs.twoWheeler, prefs.leftHandRoundabouts, prefs.avoid) } }
             if (dest != to) return@launch // ended meanwhile
             if (r == null) {
                 if (quiet && guide != null) return@launch // keep riding the old route
@@ -331,16 +340,19 @@ class DashService : Service() {
 
     private fun idleFrame(): DashFrame {
         val cal = Calendar.getInstance()
+        val since = if (linkedAt == 0L) Long.MAX_VALUE else now() - linkedAt
+        val card = DashText.card(prefs.cards, prefs.cardSeconds, now() / 1000, song != null, since)
         return DashText.idle(DashText.Idle(
             hour = cal.get(Calendar.HOUR_OF_DAY), minute = cal.get(Calendar.MINUTE),
             day = cal.get(Calendar.DAY_OF_MONTH), month = cal.get(Calendar.MONTH),
             name = prefs.name,
-            sinceLinkMs = if (linkedAt == 0L) Long.MAX_VALUE else now() - linkedAt,
+            sinceLinkMs = since,
             tripKm = Live.tripKm.value, speedKmh = Live.speedKmh.value,
             batteryPct = battery(), unread = Live.unread.value,
             track = track, title = song?.first, artist = song?.second, greet = prefs.greet, latinOnly = prefs.latinOnly,
-            layout = prefs.layout, dim = prefs.dim, emote = prefs.emote, icon = prefs.idleIcon, custom = prefs.custom,
-            tick = now() / 1000,
+            layout = card.layout ?: prefs.layout, dim = if (card.layout == null) prefs.dim else emptySet(),
+            emote = prefs.emote, icon = prefs.idleIcon, custom = prefs.custom,
+            tick = now() / 1000, clock24 = prefs.clock24, hellos = prefs.hellos,
         ))
     }
 
@@ -521,7 +533,7 @@ class DashService : Service() {
         fun forget(ctx: Context) {
             instance?.link?.forget()
             DashLink.clearKeys(ctx)
-            Prefs(ctx).bikeName = null
+            Prefs(ctx).run { bikeName = null; bikeNameFor = null }
             BikePresence.forget(ctx)
         }
 

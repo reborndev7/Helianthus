@@ -29,9 +29,17 @@ class Prefs(ctx: Context) {
     var askedBattery by bool("askedBattery", false)
 
     /** The picture on the idle card: any of the dash's built-in icons. */
-    var idleIcon: BccuProtocol.TurnIcon
-        get() = runCatching { BccuProtocol.TurnIcon.valueOf(sp.getString("idleIcon", null)!!) }.getOrDefault(BccuProtocol.TurnIcon.PASS_STATION)
-        set(v) = sp.edit().putString("idleIcon", v.name).apply()
+    /**
+     * The idle picture; null hides it, and with it the whole centre panel (the dash draws text only beside a picture).
+     * "UNDEFINED" was the old "None", which the dash still draws as an arrow: it reads as the plain ring instead.
+     */
+    var idleIcon: BccuProtocol.TurnIcon?
+        get() = when (val v = sp.getString("idleIcon", null)) {
+            NO_PICTURE -> null
+            null, "UNDEFINED", "UNKNOWN" -> if (v == null) BccuProtocol.TurnIcon.PASS_STATION else BccuProtocol.TurnIcon.END
+            else -> runCatching { BccuProtocol.TurnIcon.valueOf(v) }.getOrDefault(BccuProtocol.TurnIcon.PASS_STATION)
+        }
+        set(v) = sp.edit().putString("idleIcon", v?.name ?: NO_PICTURE).apply()
 
     var latinOnly by bool("latinOnly", true)
     var senderOnlyMoving by bool("holdLong", true)
@@ -40,6 +48,31 @@ class Prefs(ctx: Context) {
     private val showEta by bool("showEta", true)
     private val showRemaining by bool("showRemaining", true)
     var twoWheeler by bool("twoWheeler", true)
+    /** Google's spoken directions on a ride; the rider's last choice carries to the next ride. */
+    var rideVoice by bool("rideVoice", true)
+    /** Spoken directions only through a Bluetooth helmet; with none connected, the ride stays quiet. */
+    var helmetOnly by bool("helmetOnly", false)
+    /** The phone screen stays on while a route runs. */
+    var rideScreenOn by bool("rideScreenOn", true)
+    var avoidTolls by bool("avoidTolls", false)
+    var avoidHighways by bool("avoidHighways", false)
+    var avoidFerries by bool("avoidFerries", false)
+    val avoid get() = dev.ktmdash.nav.Router.Avoid(avoidTolls, avoidHighways, avoidFerries)
+    /** Map colours: [MAP_AUTO] (day and night by the clock), [MAP_DARK] or [MAP_LIGHT]. */
+    var mapTheme: Int
+        get() = sp.getInt("mapTheme", MAP_AUTO)
+        set(v) = sp.edit().putInt("mapTheme", v).apply()
+    /** Dash clock as 24-hour ("17:05") or 12-hour ("5:05 pm"). */
+    var clock24 by bool("clock24", true)
+    /** Greeting line rotates hello in other languages (Namaste, Hola...). */
+    var hellos by bool("hellos", true)
+    /** Ready-made idle cards rotated in after the rider's own layout; none means it stays put. */
+    var cards: Set<DashText.Card>
+        get() = sp.getStringSet("cards", emptySet())!!.mapNotNull { runCatching { DashText.Card.valueOf(it) }.getOrNull() }.toSet()
+        set(v) = sp.edit().putStringSet("cards", v.map { it.name }.toSet()).apply()
+    var cardSeconds: Int
+        get() = sp.getInt("cardSeconds", 10)
+        set(v) = sp.edit().putInt("cardSeconds", v).apply()
     var leftHandRoundabouts by bool("lhRoundabouts", true)
     var buttonsOn by bool("buttonsOn", true)
 
@@ -47,6 +80,10 @@ class Prefs(ctx: Context) {
     var bikeName: String?
         get() = sp.getString("bikeName", null)
         set(v) = sp.edit().putString("bikeName", v?.trim()?.take(24)?.ifEmpty { null }).apply()
+    /** The Bluetooth address [bikeName] was given to; a link to any other device drops the name. */
+    var bikeNameFor: String?
+        get() = sp.getString("bikeNameFor", null)
+        set(v) = sp.edit().putString("bikeNameFor", v).apply()
 
     /** Idle card: what each dash slot shows. */
     var layout: Map<Slot, DashText.Item>
@@ -135,6 +172,13 @@ class Prefs(ctx: Context) {
     }
 
     companion object {
+        private const val NO_PICTURE = "NONE"
+        const val MAP_AUTO = 0
+        const val MAP_DARK = 1
+        const val MAP_LIGHT = 2
+
+        /** Night for the map's AUTO setting: Google's navigation switches about then too. */
+        fun isNight(hour: Int) = hour !in 6..18
         /** Own text can be longer than a slot: it scrolls on the dash. */
         const val CUSTOM_MAX = 64
         const val TEAMS = "com.microsoft.teams"

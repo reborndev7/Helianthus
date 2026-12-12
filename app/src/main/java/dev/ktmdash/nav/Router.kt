@@ -28,10 +28,13 @@ class Router(
     var androidHeaders: Map<String, String> = emptyMap()
     private val benchedUntil = mutableMapOf<String, Long>()
 
-    fun route(from: LatLon, to: LatLon, twoWheeler: Boolean, leftHandTraffic: Boolean): Route? {
+    /** Roads the rider wants to stay off. The router may still use one when there is no other way. */
+    data class Avoid(val tolls: Boolean = false, val highways: Boolean = false, val ferries: Boolean = false)
+
+    fun route(from: LatLon, to: LatLon, twoWheeler: Boolean, leftHandTraffic: Boolean, avoid: Avoid = Avoid()): Route? {
         val providers = listOfNotNull(
-            if (googleKey.isNotBlank()) GOOGLE to { google(from, to, twoWheeler) } else null,
-            VALHALLA to { valhalla(from, to, twoWheeler) },
+            if (googleKey.isNotBlank()) GOOGLE to { google(from, to, twoWheeler, avoid) } else null,
+            VALHALLA to { valhalla(from, to, twoWheeler, avoid) },
             OSRM to { osrm(from, to) },
         )
         for ((name, call) in providers) {
@@ -57,11 +60,12 @@ class Router(
         return null
     }
 
-    private fun google(from: LatLon, to: LatLon, twoWheeler: Boolean): Response {
+    private fun google(from: LatLon, to: LatLon, twoWheeler: Boolean, avoid: Avoid): Response {
         fun wp(p: LatLon) = JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", p.lat).put("longitude", p.lon)))
         val body = JSONObject().put("origin", wp(from)).put("destination", wp(to))
             .put("travelMode", if (twoWheeler) "TWO_WHEELER" else "DRIVE").put("languageCode", "en-IN").put("units", "METRIC")
             .put("routingPreference", "TRAFFIC_AWARE")
+            .put("routeModifiers", JSONObject().put("avoidTolls", avoid.tolls).put("avoidHighways", avoid.highways).put("avoidFerries", avoid.ferries))
         return http(Request(
             "https://routes.googleapis.com/directions/v2:computeRoutes",
             mapOf(
@@ -73,10 +77,15 @@ class Router(
         ))
     }
 
-    private fun valhalla(from: LatLon, to: LatLon, twoWheeler: Boolean): Response {
+    private fun valhalla(from: LatLon, to: LatLon, twoWheeler: Boolean, avoid: Avoid): Response {
+        val costing = if (twoWheeler) "motorcycle" else "auto"
+        // Valhalla weighs roads 0 (avoid) to 1 (prefer); 0.5 is its default.
+        fun w(off: Boolean) = if (off) 0.0 else 0.5
         val body = JSONObject()
             .put("locations", JSONArray().put(JSONObject().put("lat", from.lat).put("lon", from.lon)).put(JSONObject().put("lat", to.lat).put("lon", to.lon)))
-            .put("costing", if (twoWheeler) "motorcycle" else "auto")
+            .put("costing", costing)
+            .put("costing_options", JSONObject().put(costing, JSONObject()
+                .put("use_tolls", w(avoid.tolls)).put("use_highways", w(avoid.highways)).put("use_ferry", w(avoid.ferries))))
             .put("units", "kilometers").put("language", "en-US")
         return http(Request("https://valhalla1.openstreetmap.de/route", mapOf("User-Agent" to UA, "Content-Type" to "application/json"), body.toString(), TIMEOUT_MS))
     }

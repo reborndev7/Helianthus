@@ -70,7 +70,8 @@ jobs:
           RANGE="$BEFORE..$GITHUB_SHA"
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || RANGE="-1 $GITHUB_SHA"
           # Subject and body bullet lines, conventional prefixes dropped, six lines at most.
-          git log --no-merges --format='%s%n%b' $RANGE | sed -E '/^\s*$/d; /^[A-Z][a-z-]+: /d; s/^\s*[-*] *//; s/^[a-z]+(\([^)]*\))?!?: *//; s/^./\U&/; s/^/- /' | head -6 > notes.txt
+          # Indented lines continue the bullet above them (a wrapped commit body), so they join it.
+          git log --no-merges --format='%s%n%b' $RANGE | awk '/^[[:space:]]*$/{next} /^  +[^-* ]/{sub(/^ +/," "); p=p $0; next} {if(p!="")print p; p=$0} END{if(p!="")print p}' | sed -E '/^\s*$/d; /^[A-Z][a-z-]+: /d; s/^\s*[-*] *//; s/^[a-z]+(\([^)]*\))?!?: *//; s/^./\U&/; s/^/- /' | head -6 > notes.txt
           [ -s notes.txt ] || echo "Maintenance build" > notes.txt
           jq -n --argjson v "$((GITHUB_RUN_NUMBER + 200))" --rawfile n notes.txt \
             --arg apk "https://github.com/$GITHUB_REPOSITORY/releases/download/android-latest/helianthus.apk" \

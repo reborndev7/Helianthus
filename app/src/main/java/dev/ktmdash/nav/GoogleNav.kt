@@ -26,6 +26,7 @@ object GoogleNav {
     val available get() = BuildConfig.GOOGLE_PLACES_KEY.isNotBlank()
 
     var navigator: Navigator? = null; private set
+    private var navigatorApp: android.content.Context? = null
 
     private const val NAVIGATOR_WAIT_MS = 20_000L
     /** The first ride waits on the rider reading Google's terms; only a dialog closed without an answer runs this out. */
@@ -43,6 +44,7 @@ object GoogleNav {
         if (starting) return
         starting = true
         val app = act.application
+        navigatorApp = app
         // First ride: Google shows its terms inside getNavigator (declining reports an error and
         // falls back). The wait for a silent Google only runs once they are accepted, never while reading.
         val termsFirst = !NavigationApi.areTermsAccepted(app)
@@ -66,7 +68,9 @@ object GoogleNav {
             // A place id lands on the entrance Google knows; a pin or an id it rejects goes by coordinates.
             val wp = runCatching { Waypoint.builder().setTitle(title).setPlaceIdString(placeId ?: error("no id")).build() }
                 .getOrElse { Waypoint.builder().setTitle(title).setLatLng(lat, lon).build() }
+            val avoid = dev.ktmdash.Prefs(app).avoid
             val opts = RoutingOptions().travelMode(if (twoWheeler) RoutingOptions.TravelMode.TWO_WHEELER else RoutingOptions.TravelMode.DRIVING)
+                .avoidTolls(avoid.tolls).avoidHighways(avoid.highways).avoidFerries(avoid.ferries)
             var answered = false
             Handler(Looper.getMainLooper()).postDelayed({
                 if (!answered) { answered = true; nav.clearDestinations(); settled = false; giveUp("no route answer in ${NAVIGATOR_WAIT_MS / 1000} s") }
@@ -78,7 +82,8 @@ object GoogleNav {
                 Live.log("google route: $status")
                 when (status) {
                     Navigator.RouteStatus.OK -> {
-                        nav.setAudioGuidance(Navigator.AudioGuidance.VOICE_ALERTS_AND_GUIDANCE or Navigator.AudioGuidance.BLUETOOTH_AUDIO)
+                        voice(app, dev.ktmdash.Prefs(app).rideVoice)
+                        watchHelmet(app)
                         nav.startGuidance()
                         nav.registerServiceForNavUpdates(app.packageName, Updates::class.java.name, 1)
                         Live.routeNote.value = null
@@ -96,6 +101,33 @@ object GoogleNav {
         }
     }
 
+    /** Spoken directions on or off (helmet or speaker); takes effect at once and is kept for the next ride. */
+    fun voice(ctx: android.content.Context, on: Boolean) {
+        val helmetOnly = dev.ktmdash.Prefs(ctx).helmetOnly
+        val speak = on && (!helmetOnly || helmet(ctx))
+        navigator?.setAudioGuidance(if (speak) Navigator.AudioGuidance.VOICE_ALERTS_AND_GUIDANCE or Navigator.AudioGuidance.BLUETOOTH_AUDIO
+            else Navigator.AudioGuidance.SILENT)
+    }
+
+    /** A Bluetooth headset or helmet that can play speech is connected. */
+    private fun helmet(ctx: android.content.Context) = ctx.getSystemService(android.media.AudioManager::class.java)
+        .getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any {
+            it.type in setOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                android.media.AudioDeviceInfo.TYPE_BLE_HEADSET, android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER)
+        }
+
+    private var helmetWatch: android.media.AudioDeviceCallback? = null
+
+    /** "Helmet only": a helmet joining or dropping mid-ride turns the voice on or off with it. */
+    private fun watchHelmet(ctx: android.content.Context) {
+        if (helmetWatch != null) return
+        val app = ctx.applicationContext
+        helmetWatch = object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(d: Array<out android.media.AudioDeviceInfo>?) = voice(app, dev.ktmdash.Prefs(app).rideVoice)
+            override fun onAudioDevicesRemoved(d: Array<out android.media.AudioDeviceInfo>?) = voice(app, dev.ktmdash.Prefs(app).rideVoice)
+        }.also { app.getSystemService(android.media.AudioManager::class.java).registerAudioDeviceCallback(it, Handler(Looper.getMainLooper())) }
+    }
+
     /** End the ride: guidance, the route on the map, the dash feed. Safe when nothing runs. */
     fun stop() {
         navigator?.run {
@@ -105,6 +137,8 @@ object GoogleNav {
         }
         Live.googleRide.value = false
         DashService.instance?.onGoogleNav(null, rerouting = false)
+        helmetWatch?.let { w -> navigatorApp?.getSystemService(android.media.AudioManager::class.java)?.unregisterAudioDeviceCallback(w) }
+        helmetWatch = null
         // Release Google's navigator (its location and session) once its screen has closed.
         // A new ride in the meantime keeps it.
         val at = System.currentTimeMillis().also { cleanupAt = it }

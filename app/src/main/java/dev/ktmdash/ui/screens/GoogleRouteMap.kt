@@ -72,7 +72,11 @@ internal fun GoogleRouteMap(
     }
     LaunchedEffect(view) {
         view.getMapAsync { m ->
-            m.setMapStyle(MapStyleOptions(NIGHT))
+            // Dark by choice, or by the clock on Auto (as Google's ride screen does); light is Google's own look.
+            val theme = dev.ktmdash.Prefs(view.context).mapTheme
+            val dark = theme == dev.ktmdash.Prefs.MAP_DARK || (theme == dev.ktmdash.Prefs.MAP_AUTO &&
+                dev.ktmdash.Prefs.isNight(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)))
+            m.setMapStyle(if (dark) MapStyleOptions(NIGHT) else null)
             m.uiSettings.isMapToolbarEnabled = false
             m.uiSettings.isMyLocationButtonEnabled = false
             m.uiSettings.isCompassEnabled = false
@@ -138,7 +142,16 @@ private const val NIGHT = """[
 @Composable
 internal fun GoogleNavView(modifier: Modifier) {
     val ctx = LocalContext.current
-    val view = remember { com.google.android.libraries.navigation.NavigationView(ctx).apply { onCreate(null) } }
+    val view = remember {
+        com.google.android.libraries.navigation.NavigationView(ctx).apply {
+            onCreate(null)
+            setForceNightMode(when (dev.ktmdash.Prefs(ctx).mapTheme) {
+                dev.ktmdash.Prefs.MAP_DARK -> com.google.android.libraries.navigation.ForceNightMode.FORCE_NIGHT
+                dev.ktmdash.Prefs.MAP_LIGHT -> com.google.android.libraries.navigation.ForceNightMode.FORCE_DAY
+                else -> com.google.android.libraries.navigation.ForceNightMode.AUTO
+            })
+        }
+    }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e ->

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -126,6 +128,12 @@ fun NavigateScreen(petals: Backdrop) {
     var twoWheeler by remember { mutableStateOf(prefs.twoWheeler) }
     var lhRoundabouts by remember { mutableStateOf(prefs.leftHandRoundabouts) }
     var options by remember { mutableStateOf(false) }
+    var avoidTolls by remember { mutableStateOf(prefs.avoidTolls) }
+    var avoidHighways by remember { mutableStateOf(prefs.avoidHighways) }
+    var avoidFerries by remember { mutableStateOf(prefs.avoidFerries) }
+    var helmetOnly by remember { mutableStateOf(prefs.helmetOnly) }
+    var screenOn by remember { mutableStateOf(prefs.rideScreenOn) }
+    var mapTheme by remember { mutableStateOf(prefs.mapTheme) }
     var recenter by remember { mutableIntStateOf(0) }
     val here = gps ?: remember { lastKnown(ctx) }
 
@@ -150,7 +158,7 @@ fun NavigateScreen(petals: Backdrop) {
     }
 
     // A pick gets coordinates (Google suggestions have none) and a route preview.
-    LaunchedEffect(picked?.googleId, picked?.lat, picked?.lon, twoWheeler, lhRoundabouts) {
+    LaunchedEffect(picked?.googleId, picked?.lat, picked?.lon, twoWheeler, lhRoundabouts, avoidTolls, avoidHighways, avoidFerries) {
         preview = null; previewNote = null
         val p = picked ?: return@LaunchedEffect
         previewNote = "Finding a route"
@@ -158,7 +166,7 @@ fun NavigateScreen(petals: Backdrop) {
         if (located == null) { previewNote = "Couldn't find that place on the map. Try another result."; return@LaunchedEffect }
         if (located.lat != p.lat) picked = located
         val from = here ?: run { previewNote = "Waiting for GPS. Allow location and step outside."; return@LaunchedEffect }
-        val r = withContext(Dispatchers.IO) { router.route(from, LatLon(located.lat!!, located.lon!!), twoWheeler, lhRoundabouts) }
+        val r = withContext(Dispatchers.IO) { router.route(from, LatLon(located.lat!!, located.lon!!), twoWheeler, lhRoundabouts, prefs.avoid) }
         preview = r
         previewNote = if (r == null) "No route found. Check the connection." else null
     }
@@ -174,9 +182,17 @@ fun NavigateScreen(petals: Backdrop) {
     }
 
     val ride = active
+    // The screen stays lit through a ride, when the rider wants it.
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(screenOn && (googleRide || ride != null)) {
+        hostView.keepScreenOn = screenOn && (googleRide || ride != null)
+        onDispose { hostView.keepScreenOn = false }
+    }
     val target = picked?.let { p -> p.lat?.let { LatLon(it, p.lon!!) } } ?: pin
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val maxPanel = maxHeight * .55f
+        // A new colour choice redraws the map.
+        androidx.compose.runtime.key(mapTheme) {
         RouteMap(
             route = ride ?: preview, rider = here, pin = if (ride == null) target else null, follow = ride != null,
             recenter = recenter, modifier = Modifier.fillMaxSize(),
@@ -187,18 +203,28 @@ fun NavigateScreen(petals: Backdrop) {
                 }
             },
         )
+        }
 
         // Bottom room: the tab bar floats over the map unless it is full screen.
         val bottom = if (full) 20.dp else 108.dp
         val top = Modifier.fillMaxWidth().then(if (full) Modifier.statusBarsPadding() else Modifier).padding(start = 16.dp, end = 16.dp, top = 4.dp)
 
         if (googleRide) {
-            // Google draws the whole ride: turn card, lanes, speed limit, ETA, recentre.
-            GoogleNavView(Modifier.fillMaxSize())
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = bottom + 64.dp),
-            ) { OrangeButton("End route") { GoogleNav.stop() } }
+            // Google draws the whole ride: turn card, lanes, speed limit, ETA, recentre. It gets the space
+            // above our controls, and the controls sit above the tab bar, so nothing covers anything.
+            var voiceOn by remember { mutableStateOf(prefs.rideVoice) }
+            Column(Modifier.fillMaxSize().background(C.Bg)) {
+                GoogleNavView(Modifier.weight(1f).fillMaxWidth())
+                Row(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottom),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SmallButton(if (voiceOn) "Voice on" else "Voice off", Modifier.width(112.dp).heightIn(min = 56.dp)) {
+                        voiceOn = !voiceOn; prefs.rideVoice = voiceOn; GoogleNav.voice(ctx, voiceOn)
+                    }
+                    OrangeButton("End route", Modifier.weight(1f)) { GoogleNav.stop() }
+                }
+            }
             return@BoxWithConstraints
         }
 
@@ -299,6 +325,8 @@ fun NavigateScreen(petals: Backdrop) {
                         Favourite("Home", Icons.Home, home, last = false) { choose(it) }
                         Favourite("Work", Icons.Work, work, last = false) { choose(it) }
                         GlassRow("Route options", listOfNotNull(if (twoWheeler) "Two-wheeler" else "Car roads",
+                            listOfNotNull("tolls".takeIf { avoidTolls }, "highways".takeIf { avoidHighways }, "ferries".takeIf { avoidFerries })
+                                .takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "no "),
                             if (lhRoundabouts) "left-hand roundabouts" else "right-hand roundabouts").joinToString(", "),
                             last = !options, minHeight = 52.dp, onClick = { options = !options }) {
                             Text(if (options) "Hide" else "Change", style = T.Body.copy(fontSize = 13.sp, color = C.OrangeText))
@@ -306,9 +334,21 @@ fun NavigateScreen(petals: Backdrop) {
                         AnimatedVisibility(options) {
                             Column {
                                 CheckRow("Two-wheeler routing", "Bike-friendly roads", twoWheeler) { twoWheeler = it; prefs.twoWheeler = it }
-                                CheckRow("Left-hand traffic roundabouts", "On for India", lhRoundabouts, last = true) {
+                                CheckRow("Left-hand traffic roundabouts", "On for India", lhRoundabouts) {
                                     lhRoundabouts = it; prefs.leftHandRoundabouts = it
                                 }
+                                CheckRow("Avoid tolls", "Used only when there's no other way", avoidTolls) { avoidTolls = it; prefs.avoidTolls = it }
+                                CheckRow("Avoid highways", "Slower, often more fun", avoidHighways) { avoidHighways = it; prefs.avoidHighways = it }
+                                CheckRow("Avoid ferries", null, avoidFerries) { avoidFerries = it; prefs.avoidFerries = it }
+                                CheckRow("Voice only in the helmet", "Quiet when no Bluetooth helmet is connected", helmetOnly) {
+                                    helmetOnly = it; prefs.helmetOnly = it
+                                }
+                                CheckRow("Keep screen on", "While a route runs", screenOn) { screenOn = it; prefs.rideScreenOn = it }
+                                GlassRow("Map colours", when (mapTheme) {
+                                    Prefs.MAP_DARK -> "Always dark"; Prefs.MAP_LIGHT -> "Always light"; else -> "Dark at night, light by day"
+                                }, last = true, minHeight = 52.dp, onClick = {
+                                    mapTheme = (mapTheme + 1) % 3; prefs.mapTheme = mapTheme
+                                }) { Text("Change", style = T.Body.copy(fontSize = 13.sp, color = C.OrangeText)) }
                             }
                         }
                     }

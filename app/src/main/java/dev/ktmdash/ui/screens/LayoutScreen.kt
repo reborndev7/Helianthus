@@ -66,6 +66,11 @@ fun LayoutScreen(petals: Backdrop) {
     var bannerSeconds by remember { mutableStateOf(prefs.bannerSeconds) }
     var mode by remember { mutableStateOf(Mode.IDLE) }
     var idleIcon by remember { mutableStateOf(prefs.idleIcon) }
+    var clock24 by remember { mutableStateOf(prefs.clock24) }
+    var hellos by remember { mutableStateOf(prefs.hellos) }
+    var cards by remember { mutableStateOf(prefs.cards) }
+    var cardSeconds by remember { mutableStateOf(prefs.cardSeconds) }
+    var cardsOpen by remember { mutableStateOf(false) }
     var iconOpen by remember { mutableStateOf(false) }
     var emote by remember { mutableStateOf(prefs.emote) }
     var emoteOpen by remember { mutableStateOf(false) }
@@ -86,7 +91,7 @@ fun LayoutScreen(petals: Backdrop) {
         day = cal.get(Calendar.DAY_OF_MONTH), month = cal.get(Calendar.MONTH),
         name = prefs.name, tripKm = trip, speedKmh = speed, batteryPct = 87, unread = 2, track = sampleTrack,
         title = "Kesariya", artist = "Arijit Singh",
-        greet = greet, latinOnly = prefs.latinOnly, layout = layout, dim = dim, emote = emote, icon = idleIcon, custom = custom,
+        greet = greet, latinOnly = prefs.latinOnly, layout = layout, dim = dim, emote = emote, icon = idleIcon, custom = custom, clock24 = clock24, hellos = hellos,
     ))
     val preview = when (mode) {
         Mode.IDLE -> idle
@@ -121,14 +126,16 @@ fun LayoutScreen(petals: Backdrop) {
                 )
                 GlassRow("Dash picture", "Any of the dash's ${TurnIcon.entries.size - 2} built-in icons, beside the text",
                     onClick = { iconOpen = !iconOpen }) {
-                    Text(DashText.iconName(idleIcon), style = T.Body.copy(fontSize = 13.sp, color = C.Soft), maxLines = 1)
+                    Text(idleIcon?.let(DashText::iconName) ?: "No picture", style = T.Body.copy(fontSize = 13.sp, color = C.Soft), maxLines = 1)
                 }
                 AnimatedVisibility(iconOpen) {
                     Column(Modifier.padding(start = 16.dp, bottom = 8.dp)) {
-                        for (i in listOf(TurnIcon.UNDEFINED) + TurnIcon.entries.drop(2)) Choice(DashText.iconName(i), i == idleIcon) {
+                        val order = DashText.CALM_ICONS + TurnIcon.entries.drop(2).filter { it !in DashText.CALM_ICONS }
+                        for (i in order) Choice(DashText.iconName(i) + if (i in DashText.CALM_ICONS) ", no arrow" else "", i == idleIcon) {
                             idleIcon = i; prefs.idleIcon = i; changed()
                         }
-                        Text("The dash shows the centre text only beside a picture, so there's always one.",
+                        Choice("No picture, hides the text too", idleIcon == null) { idleIcon = null; prefs.idleIcon = null; changed() }
+                        Text("The dash shows the centre lines only beside a picture. With no picture, the panel stays empty.",
                             style = T.Sub.copy(color = C.Faint, lineHeight = 17.sp), modifier = Modifier.padding(end = 16.dp, top = 4.dp))
                     }
                 }
@@ -163,8 +170,30 @@ fun LayoutScreen(petals: Backdrop) {
                     }
                 }
                 Hairline()
-                CheckRow("Greeting on connect", "\"${DashText.greeting(19, prefs.name)}\" for 5 s, where the greeting line is", greet, last = true) {
+                CheckRow("Greeting on connect", "\"${DashText.greeting(19, prefs.name)}\" for 5 s, where the greeting line is", greet) {
                     greet = it; prefs.greet = it; changed()
+                }
+                CheckRow("Hello in many languages", if (prefs.latinOnly) "Good evening, Hello, Hola, Bonjour... ${DashText.HELLO_SECONDS} s each. Hindi and Bengali join with Basic Latin off"
+                    else "Good evening, Hello, नमस्ते, নমস্কার, Hola... ${DashText.HELLO_SECONDS} s each, on the greeting line", hellos) {
+                    hellos = it; prefs.hellos = it; changed()
+                }
+                CheckRow("24-hour clock", if (clock24) "17:05" else "5:05 pm", clock24) { clock24 = it; prefs.clock24 = it; changed() }
+                GlassRow("Rotate cards", if (cards.isEmpty()) "Off: your layout stays up"
+                    else "Your layout, " + DashText.Card.entries.filter { it in cards }.joinToString(", ") { it.label.substringBefore(",").lowercase() } +
+                        ", ${cardSeconds} s each",
+                    last = !cardsOpen, onClick = { cardsOpen = !cardsOpen }) {
+                    Text(if (cardsOpen) "Hide" else "Change", style = T.Body.copy(fontSize = 13.sp, color = C.OrangeText))
+                }
+                AnimatedVisibility(cardsOpen) {
+                    Column(Modifier.padding(start = 16.dp, bottom = 8.dp)) {
+                        for (c in DashText.Card.entries.drop(1)) Choice(c.label, c in cards, box = true) {
+                            cards = if (c in cards) cards - c else cards + c; prefs.cards = cards; changed()
+                        }
+                        Text("Each card shows for", style = T.Sub.copy(color = C.Faint), modifier = Modifier.padding(top = 8.dp))
+                        for (s in listOf(5, 10, 20, 30)) Choice("$s seconds", s == cardSeconds) { cardSeconds = s; prefs.cardSeconds = s; changed() }
+                        Text("Your layout always comes first, and right after linking it stays up for the greeting. The picture above shows on every card.",
+                            style = T.Sub.copy(color = C.Faint, lineHeight = 17.sp), modifier = Modifier.padding(end = 16.dp, top = 4.dp))
+                    }
                 }
             }
         }

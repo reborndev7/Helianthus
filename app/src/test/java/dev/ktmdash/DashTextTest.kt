@@ -142,4 +142,40 @@ class DashTextTest {
         assertEquals("ide to N", DashText.scroll("Ride to Nandi Hills", 8, 1))
         assertEquals("ls   Rid", DashText.scroll("Ride to Nandi Hills", 8, 17))
     }
+
+    @Test fun noPictureHidesTheIconInsteadOfSendingAnArrow() {
+        val icon = dev.ktmdash.ble.BccuProtocol.TURN_ICON
+        val hidden = DashText.idle(DashText.Idle(hour = 9, minute = 0, name = "Deb", icon = null)).writesSince(null).first { it.first == icon }.second
+        assertEquals(dev.ktmdash.ble.BccuProtocol.Visibility.OFF.binary.toByte(), hidden[0])
+        val ring = DashText.idle(DashText.Idle(hour = 9, minute = 0, name = "Deb", icon = dev.ktmdash.ble.BccuProtocol.TurnIcon.END)).writesSince(null).first { it.first == icon }.second
+        assertEquals(dev.ktmdash.ble.BccuProtocol.TurnIcon.END.binary.toByte(), ring[1])
+    }
+
+    @Test fun cardsRotateAndMusicWaitsForASong() {
+        val extra = setOf(DashText.Card.CLOCK, DashText.Card.MUSIC)
+        assertEquals(DashText.Card.YOURS, DashText.card(extra, 10, 0, hasSong = false, sinceLinkMs = 60_000))
+        assertEquals(DashText.Card.CLOCK, DashText.card(extra, 10, 10, hasSong = false, sinceLinkMs = 60_000))
+        assertEquals(DashText.Card.YOURS, DashText.card(extra, 10, 20, hasSong = false, sinceLinkMs = 60_000))
+        assertEquals(DashText.Card.MUSIC, DashText.card(extra, 10, 20, hasSong = true, sinceLinkMs = 60_000))
+        // Just linked: the greeting card stays up whatever the clock says.
+        assertEquals(DashText.Card.YOURS, DashText.card(extra, 10, 10, hasSong = true, sinceLinkMs = 1_000))
+        assertEquals(DashText.Card.YOURS, DashText.card(emptySet(), 10, 10, hasSong = true, sinceLinkMs = 60_000))
+    }
+
+    @Test fun twelveHourClockFitsTheSlot() {
+        val i = DashText.Idle(hour = 0, minute = 5, name = "Deb", clock24 = false)
+        assertEquals("12:05 am", DashText.value(DashText.Item.CLOCK, i, 8))
+        assertEquals("5:05 pm", DashText.value(DashText.Item.CLOCK, i.copy(hour = 17), 8))
+        assertEquals("17:05", DashText.value(DashText.Item.CLOCK, i.copy(hour = 17, clock24 = true), 8))
+    }
+
+    @Test fun hindiAndBengaliOnlyWithLatinOff() {
+        val i = DashText.Idle(hour = 19, minute = 0, name = "Deb", hellos = true)
+        val latin = (0L until 40L step DashText.HELLO_SECONDS).map { DashText.greetingNow(i.copy(tick = it), 16) }.toSet()
+        assertEquals(false, latin.any { DashText.hasUndrawable(it) })
+        assertEquals(true, "Hola" in latin && "Good evening" in latin)
+        val all = (0L until 40L step DashText.HELLO_SECONDS).map { DashText.greetingNow(i.copy(tick = it, latinOnly = false), 16) }.toSet()
+        assertEquals(true, "नमस्ते" in all && "নমস্কার" in all)
+        assertEquals("Good evening", DashText.greetingNow(i.copy(hellos = false, tick = 4), 16))
+    }
 }

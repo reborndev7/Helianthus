@@ -173,6 +173,9 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
         update?.let { UpdateCard(petals, it) }
 
         OrangeButton("Where to?", leading = { Ico(Icons.Search, C.OnOrange, 22.dp) }) { go(Tab.Navigate) }
+        GlassColumn(petals) {
+            GlassRow("Vlog recorder", "Helmet mic, stabilizer, ultra-wide", last = true, onClick = { open(Sub.Vlog) }) { Chevron() }
+        }
 
         if (!listening || !bluetooth) GlassColumn(petals) {
             if (!bluetooth) GlassRow("Nearby devices", "Needed to reach the dash", last = listening,
@@ -272,6 +275,8 @@ fun DashPreview(f: DashFrame, guidance: Boolean = false, highlight: Slot? = null
         // Each line: its text, and the frame pixel row of its centre (from the photos).
         @Composable fun line(slot: Slot, centreY: Float, sizePx: Float, x: Float = 620f, bold: Boolean = false, flag: Boolean = false) {
             // ponytail: the dash font draws a slashed zero; Saira has none, so the preview swaps the glyph.
+            // Like the dash: no picture, no centre lines.
+            if (f.icon == null || f.icon == TurnIcon.UNDEFINED) return
             val t = f.text(slot).replace('0', '\u00D8').ifEmpty { if (slot == highlight) "(empty)" else return }
             val size = sp(sizePx)
             Row(
@@ -522,7 +527,8 @@ fun PairingScreen(petals: Backdrop) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Linked. What should we call this bike?", style = T.Body.copy(fontWeight = FontWeight.SemiBold))
                 GlassField(petals, naming, "Duke 250, Svartpilen 401...") { naming = it.take(24) }
-                OrangeButton("Save name", enabled = naming.isNotBlank()) { prefs.bikeName = naming; Live.bikeLabel.value = prefs.bikeName }
+                OrangeButton("Save name", enabled = naming.isNotBlank()) {
+                    prefs.bikeName = naming; prefs.bikeNameFor = dev.ktmdash.ble.DashLink.knownAddress(ctx); Live.bikeLabel.value = prefs.bikeName }
             }
         }
 

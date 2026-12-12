@@ -41,6 +41,24 @@ object DashText {
         Slot.ETA to Item.OFF, Slot.REMAINING to Item.EMOTE,
     )
 
+    /** Idle cards the dash can rotate through. [YOURS] is the layout set slot by slot; the others are ready-made. */
+    enum class Card(val label: String, val layout: Map<Slot, Item>?) {
+        YOURS("Your layout", null),
+        CLOCK("Clock and date", mapOf(Slot.DISTANCE to Item.CLOCK, Slot.INFO to Item.DATE, Slot.ROAD to Item.GREETING)),
+        MUSIC("Now playing, while music plays", mapOf(Slot.DISTANCE to Item.CLOCK, Slot.ROAD to Item.SONG, Slot.INFO to Item.ARTIST)),
+        RIDE("Speed, trip and phone", mapOf(Slot.DISTANCE to Item.SPEED, Slot.INFO to Item.TRIP, Slot.ROAD to Item.BATTERY, Slot.REMAINING to Item.MESSAGES)),
+    }
+
+    /**
+     * The card up now: [YOURS] plus the [extra] cards, each for [seconds], in order. The music card
+     * waits for a song, and right after linking it stays on [YOURS] so the greeting shows.
+     */
+    fun card(extra: Set<Card>, seconds: Int, nowS: Long, hasSong: Boolean, sinceLinkMs: Long): Card {
+        val up = listOf(Card.YOURS) + Card.entries.filter { it != Card.YOURS && it in extra && (it != Card.MUSIC || hasSong) }
+        if (up.size == 1 || sinceLinkMs < GREET_WINDOW_MS) return Card.YOURS
+        return up[((nowS / seconds.coerceAtLeast(1)) % up.size).toInt()]
+    }
+
     data class Idle(
         val hour: Int, val minute: Int,
         val name: String,
@@ -59,12 +77,32 @@ object DashText {
         val layout: Map<Slot, Item> = DEFAULT_LAYOUT,
         val dim: Set<Slot> = emptySet(),
         val emote: String = "",
-        val icon: BccuProtocol.TurnIcon = BccuProtocol.TurnIcon.PASS_STATION,
+        val icon: BccuProtocol.TurnIcon? = BccuProtocol.TurnIcon.PASS_STATION,
         /** The rider's own text for slots set to [Item.CUSTOM]; longer than the slot, it scrolls. */
         val custom: Map<Slot, String> = emptyMap(),
         /** Seconds counter that drives scrolling. */
         val tick: Long = 0,
+        val clock24: Boolean = true,
+        /** The greeting line takes turns with hello in other languages. */
+        val hellos: Boolean = false,
     )
+
+    /** Hello in languages written in plain letters, which the dash font draws. */
+    val HELLOS = listOf("Hello", "Hola", "Bonjour", "Ciao", "Konnichiwa")
+    /**
+     * Hindi and Bengali, in their own script only, and only with Basic Latin off: whether the
+     * dash font has these scripts is untested, and Latin-only exists because it lacks some.
+     */
+    val HELLOS_NATIVE = listOf("नमस्ते", "নমস্কার")
+    const val HELLO_SECONDS = 4L
+
+    /** The greeting for the line now: by time of day, or with [Idle.hellos] one language after another. */
+    fun greetingNow(i: Idle, max: Int): String {
+        val time = timeGreeting(i.hour, max)
+        if (!i.hellos) return time
+        val all = (listOf(time) + HELLOS + if (i.latinOnly) emptyList() else HELLOS_NATIVE).filter { it.length <= max }
+        return all[((i.tick / HELLO_SECONDS) % all.size).toInt()]
+    }
 
     fun greeting(hour: Int, name: String): String {
         val part = when (hour) {
@@ -97,7 +135,8 @@ object DashText {
         val name = i.name.trim().ifEmpty { "Rider" }
         return when (item) {
             Item.OFF -> ""
-            Item.CLOCK -> "%d:%02d".format(i.hour, i.minute)
+            Item.CLOCK -> if (i.clock24) "%d:%02d".format(i.hour, i.minute)
+                else "%d:%02d %s".format((i.hour % 12).let { if (it == 0) 12 else it }, i.minute, if (i.hour < 12) "am" else "pm")
             Item.DATE -> "%02d %s".format(i.day, MONTHS[i.month.coerceIn(0, 11)])
             Item.TRIP -> labelled("Trip", "${i.tripKm} km")
             Item.SPEED -> "${i.speedKmh} km/h"
@@ -109,10 +148,10 @@ object DashText {
                 splitMusic(i) && !i.artist.isNullOrBlank() -> i.artist
                 !i.track.isNullOrBlank() -> i.track
                 // Nothing playing: "Good evening", not the name, which the big line often carries already.
-                else -> timeGreeting(i.hour, max)
+                else -> greetingNow(i, max)
             }
             Item.NAME -> name
-            Item.GREETING -> timeGreeting(i.hour, max)
+            Item.GREETING -> greetingNow(i, max)
             Item.MUSIC -> (if (splitMusic(i)) i.title?.ifBlank { null } else null) ?: i.track.orEmpty()
             Item.SONG -> i.title?.ifBlank { null } ?: i.track.orEmpty()
             Item.ARTIST -> i.artist.orEmpty()
@@ -188,7 +227,7 @@ object DashText {
 
     /** A readable name for a dash icon, for pickers. */
     fun iconName(i: BccuProtocol.TurnIcon): String {
-        if (i == BccuProtocol.TurnIcon.UNDEFINED) return "None"
+        if (i == BccuProtocol.TurnIcon.UNDEFINED) return "No picture"
         val n = i.name
         if (n.startsWith("RAB_SECT_")) {
             val (exit, side) = n.removePrefix("RAB_SECT_").split('_')
@@ -196,6 +235,9 @@ object DashText {
         }
         return ICON_NAMES[i] ?: NavParse.label(i)
     }
+
+    /** Idle pictures that aren't arrows, first in the picker: a ring, a station dot, waves. */
+    val CALM_ICONS = listOf(BccuProtocol.TurnIcon.END, BccuProtocol.TurnIcon.PASS_STATION, BccuProtocol.TurnIcon.FERRY)
 
     private val ICON_NAMES = mapOf(
         BccuProtocol.TurnIcon.QUITE_RIGHT to "Turn right", BccuProtocol.TurnIcon.QUITE_LEFT to "Turn left",
@@ -206,7 +248,7 @@ object DashText {
         BccuProtocol.TurnIcon.LEAVE_HIGHWAY_RIGHT_LANE to "Exit highway, right", BccuProtocol.TurnIcon.LEAVE_HIGHWAY_LEFT_LANE to "Exit highway, left",
         BccuProtocol.TurnIcon.HIGHWAY_KEEP_RIGHT to "Highway, keep right", BccuProtocol.TurnIcon.HIGHWAY_KEEP_LEFT to "Highway, keep left",
         BccuProtocol.TurnIcon.PASS_STATION to "Waypoint", BccuProtocol.TurnIcon.HEAD_TO to "Head to",
-        BccuProtocol.TurnIcon.CHANGE_LINE to "Change line", BccuProtocol.TurnIcon.START to "Start", BccuProtocol.TurnIcon.END to "Destination",
+        BccuProtocol.TurnIcon.CHANGE_LINE to "Change line", BccuProtocol.TurnIcon.START to "Start", BccuProtocol.TurnIcon.END to "Destination ring", BccuProtocol.TurnIcon.FERRY to "Ferry waves",
     )
 
     /** "3 unread" or, in a narrow slot, "3 msgs"; empty when there are none. */
