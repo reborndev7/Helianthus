@@ -152,7 +152,7 @@ class DashLink(private val context: Context) {
     fun discover() {
         // Never tear down a link that is connecting or up: the list is just for picking.
         val busyLink = gatt != null
-        if (!busyLink) { stop(); stopped = false } else stopScan()
+        if (!busyLink) { stop(); stopped = false; main.postDelayed(watchdog, WATCHDOG_MS) } else stopScan()
         if (adapter?.isEnabled != true) { _problem.value = "Bluetooth is off. Turn it on, then scan again."; return }
         if (!busyLink) _problem.value = null
         _found.value = adapter?.bondedDevices.orEmpty().mapNotNull { d ->
@@ -513,6 +513,10 @@ class DashLink(private val context: Context) {
 
     companion object {
         /** Dash names seen on KTM-group bikes (KTM, Husqvarna, GASGAS); a hint for sorting only. */
+        /** The bike this phone linked with, readable without a running link (Home, the presence watch). */
+        fun knownAddress(ctx: Context): String? = KeyPoolStore(ctx).lastAddress()
+        fun clearKeys(ctx: Context) = KeyPoolStore(ctx).clear()
+
         private val BIKE_NAME = Regex("^(KTM|HQV|HUSQ|GASGAS|GG)", RegexOption.IGNORE_CASE)
         private const val SCAN_WINDOW_MS = 20_000L
         private val STALE_BOND = setOf(5, 8, 15, 137)

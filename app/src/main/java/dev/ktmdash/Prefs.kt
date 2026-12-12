@@ -25,6 +25,8 @@ class Prefs(ctx: Context) {
 
     /** Off: the service stays stopped (no Bluetooth, GPS or notification) until turned on. */
     var enabled by bool("enabled", true)
+    /** The battery-saver exemption was asked for once; Android's answer is the rider's. */
+    var askedBattery by bool("askedBattery", false)
 
     /** The picture on the idle card: any of the dash's built-in icons. */
     var idleIcon: BccuProtocol.TurnIcon

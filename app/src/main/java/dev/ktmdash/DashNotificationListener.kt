@@ -113,18 +113,20 @@ class DashNotificationListener : NotificationListenerService() {
         packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
     }.getOrNull()
 
-    /** Hands the call to the service, or keeps it for the service to pick up as it starts. */
+    /**
+     * Hands the call to the service, or keeps it for a service that starts during the call.
+     * Never starts the service: notifications alone must not wake Helianthus without the bike.
+     */
     private fun onCall(c: DashService.Call) {
-        DashService.instance?.onCall(c) ?: run { DashService.pendingCall = c; DashService.start(this) }
+        DashService.instance?.onCall(c) ?: run { DashService.pendingCall = c }
     }
 
     // Maps doesn't always tag CATEGORY_NAVIGATION; ongoing is the reliable signal.
     private fun isGuidance(sbn: StatusBarNotification) = sbn.packageName in NAV_APPS &&
         (sbn.isOngoing || sbn.notification.category == Notification.CATEGORY_NAVIGATION)
 
-    /** Guidance or a message brings the service back if Android stopped it. */
-    private fun service(): DashService? =
-        DashService.instance ?: run { DashService.start(this); null }
+    /** The running service, if any. A message or Maps guidance never starts it. */
+    private fun service(): DashService? = DashService.instance
 
     @Suppress("DEPRECATION") // typed getParcelable is API 33; minSdk is 31
     private inline fun <reified T> android.os.Bundle.parcel(key: String): T? = get(key) as? T

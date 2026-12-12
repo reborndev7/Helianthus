@@ -28,12 +28,20 @@ object GoogleNav {
     var navigator: Navigator? = null; private set
 
     private const val NAVIGATOR_WAIT_MS = 20_000L
+    /** The first ride waits on the rider reading Google's terms; only a dialog closed without an answer runs this out. */
+    private const val TERMS_WAIT_MS = 180_000L
+
+    /** A start is in flight: a second tap waits for it instead of racing it on the same navigator. */
+    private var starting = false
+    private var cleanupAt = 0L
 
     /**
      * Route to a place and start guidance. The first time, Google shows its terms, which the
      * rider must accept once. [fallback] runs when Google navigation can't be used at all.
      */
     fun start(act: Activity, lat: Double, lon: Double, title: String, placeId: String?, twoWheeler: Boolean, fallback: () -> Unit) {
+        if (starting) return
+        starting = true
         val app = act.application
         // First ride: Google shows its terms inside getNavigator (declining reports an error and
         // falls back). The wait for a silent Google only runs once they are accepted, never while reading.
@@ -44,11 +52,13 @@ object GoogleNav {
         fun giveUp(why: String) {
             if (settled) return
             settled = true
+            starting = false
             Live.log("google navigation unavailable: $why")
             Live.routeNote.value = null
             fallback()
         }
-        if (!termsFirst) Handler(Looper.getMainLooper()).postDelayed({ giveUp("no answer in ${NAVIGATOR_WAIT_MS / 1000} s") }, NAVIGATOR_WAIT_MS)
+        val wait = if (termsFirst) TERMS_WAIT_MS else NAVIGATOR_WAIT_MS
+        Handler(Looper.getMainLooper()).postDelayed({ giveUp("no answer in ${wait / 1000} s") }, wait)
         withNavigator(act, onError = ::giveUp) { nav ->
             if (settled) return@withNavigator
             settled = true
@@ -64,6 +74,7 @@ object GoogleNav {
             nav.setDestination(wp, opts).setOnResultListener { status ->
                 if (answered) return@setOnResultListener
                 answered = true
+                starting = false
                 Live.log("google route: $status")
                 when (status) {
                     Navigator.RouteStatus.OK -> {
@@ -94,6 +105,14 @@ object GoogleNav {
         }
         Live.googleRide.value = false
         DashService.instance?.onGoogleNav(null, rerouting = false)
+        // Release Google's navigator (its location and session) once its screen has closed.
+        // A new ride in the meantime keeps it.
+        val at = System.currentTimeMillis().also { cleanupAt = it }
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (cleanupAt != at || Live.googleRide.value || starting) return@postDelayed
+            navigator?.let { runCatching { it.cleanup() }.onFailure { e -> Live.log("google cleanup: $e") } }
+            navigator = null
+        }, 5_000)
     }
 
     private fun withNavigator(act: Activity, onError: (String) -> Unit, then: (Navigator) -> Unit) {
@@ -130,11 +149,21 @@ object GoogleNav {
                     GoogleTurns.frame(it.maneuver, it.roundaboutTurnNumber, it.simpleRoadName ?: it.fullRoadName, it.fullInstructionText,
                         info.distanceToCurrentStepMeters, info.timeToDestinationSeconds, info.distanceToDestinationMeters)
                 }
-                if (info.navState != NavState.STOPPED) DashService.instance?.onGoogleNav(frame, info.navState == NavState.REROUTING)
-                    ?: DashService.start(application)
+                // Guidance ended outside the app (Google's own notification, a missed arrival): end the ride here too.
+                if (info.navState == NavState.STOPPED) { if (Live.googleRide.value) stop() }
+                else DashService.instance?.onGoogleNav(frame, info.navState == NavState.REROUTING) ?: restart()
             }.onFailure { Live.log("google feed error: $it") }
             true
         })
+
+        private var restartAt = 0L
+
+        /** The dash link died mid-ride: ask it back, at most every 30 s. */
+        private fun restart() {
+            if (System.currentTimeMillis() - restartAt < 30_000) return
+            restartAt = System.currentTimeMillis()
+            DashService.start(application)
+        }
 
         override fun onBind(intent: Intent?) = messenger.binder
     }

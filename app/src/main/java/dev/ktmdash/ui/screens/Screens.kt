@@ -143,6 +143,15 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
     val listening = remember(tick) { ctx.packageName in NotificationManagerCompat.getEnabledListenerPackages(ctx) }
     val bluetooth = remember(tick) { DashService.hasBluetooth(ctx) }
     var on by remember(tick) { mutableStateOf(prefs.enabled) }
+    var watched by remember(tick) { mutableStateOf(dev.ktmdash.BikePresence.linked(ctx)) }
+    var watchNote by remember { mutableStateOf<String?>(null) }
+    val known = remember(tick, link) { dev.ktmdash.ble.DashLink.knownAddress(ctx) != null }
+    val askWatch = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()) {
+        dev.ktmdash.BikePresence.watch(ctx)
+        watched = dev.ktmdash.BikePresence.linked(ctx)
+        watchNote = if (watched) null else "Not allowed. Tap to try again"
+    }
 
     ScreenColumn {
         Glass(petals, Modifier.fillMaxWidth()) {
@@ -175,9 +184,16 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
         }
 
         GlassColumn(petals) {
-            CheckRow("Helianthus on", if (on) "Linked to your dash in the background" else "Off: no Bluetooth, GPS or notification", on) {
+            CheckRow("Helianthus on", if (on) "Runs only while your bike is on" else "Off: nothing runs until you turn it on", on) {
                 on = it; DashService.setEnabled(ctx, it)
             }
+            // Without this, Helianthus only starts when opened; with it, Android wakes it as the bike comes on.
+            if (known && !watched) GlassRow("Start with the bike", watchNote ?: "Wakes by itself when the ignition is on. Ignition on, then tap",
+                onClick = {
+                    val act = ctx as? android.app.Activity ?: return@GlassRow
+                    watchNote = "Looking for the bike..."
+                    dev.ktmdash.BikePresence.ask(act, { askWatch.launch(androidx.activity.result.IntentSenderRequest.Builder(it).build()) }) { watchNote = it }
+                }) { Text("Allow", style = T.Body.copy(color = C.OrangeText)) }
             GlassRow("Dash link", "Encrypted Bluetooth LE, auto-reconnect", onClick = { open(Sub.Pairing) }) {
                 Text(linkLabel(link), style = T.Sub.copy(fontSize = 13.sp, color = C.Soft))
             }
@@ -471,9 +487,9 @@ fun PairingScreen(petals: Backdrop) {
         "Tap Connect beside your bike" to "A bike already paired in Android connects by itself",
         "Accept on the dash" to "First time only. If it doesn't ask, open Settings > Connectivity > Bluetooth > Phone pairing > New Pairing on the dash",
     )
-    // Opening this screen unlinked lists bikes straight away, no extra tap.
+    // Opening this screen unlinked lists bikes straight away, no extra tap; never while the rider has Helianthus off.
     LaunchedEffect(Unit) {
-        if (!linked && target == null && found.isEmpty() && DashService.hasBluetooth(ctx)) { prefs.enabled = true; DashService.start(ctx, DashService.ACTION_DISCOVER) }
+        if (prefs.enabled && !linked && target == null && found.isEmpty() && DashService.hasBluetooth(ctx)) DashService.start(ctx, DashService.ACTION_DISCOVER)
     }
     fun needBluetooth(action: () -> Unit) = if (DashService.hasBluetooth(ctx)) action() else ctx.startActivity(appSettings(ctx))
 
@@ -567,7 +583,7 @@ fun PairingScreen(petals: Backdrop) {
                 ))
             }) { Chevron() }
             if (label != null || btName != null) GlassRow("Forget this bike", "Unlink and delete its keys from this phone", last = true, minHeight = 60.dp,
-                onClick = { DashService.start(ctx, DashService.ACTION_FORGET); Live.bikeLabel.value = null }) { Chevron() }
+                onClick = { DashService.forget(ctx); Live.bikeLabel.value = null }) { Chevron() }
         }
     }
 }

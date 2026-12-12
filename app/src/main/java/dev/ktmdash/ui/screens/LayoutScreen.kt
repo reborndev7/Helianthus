@@ -76,7 +76,7 @@ fun LayoutScreen(petals: Backdrop) {
     val speed by Live.speedKmh.collectAsState()
 
     /** Save, and let the service redraw the dash now. */
-    fun changed() = DashService.start(ctx, DashService.ACTION_RELOAD)
+    fun changed() = DashService.poke(ctx, DashService.ACTION_RELOAD)
 
     val sampleTrack = "Kesariya - Arijit Singh"
     val cal = Calendar.getInstance()

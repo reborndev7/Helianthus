@@ -287,6 +287,8 @@ fun NavigateScreen(petals: Backdrop) {
                 OrangeButton("Start route", enabled = p.lat != null) {
                     val to = LatLon(p.lat ?: return@OrangeButton, p.lon ?: return@OrangeButton)
                     val act = ctx as? android.app.Activity
+                    // Starting a ride is asking for Helianthus: it turns on (the Home switch shows it).
+                    dev.ktmdash.Prefs(ctx).enabled = true
                     if (GoogleNav.available && act != null) GoogleNav.start(act, to.lat, to.lon, p.name, p.googleId, twoWheeler) { DashService.startRoute(ctx, to) }
                     else DashService.startRoute(ctx, to)
                 }
@@ -461,10 +463,17 @@ private fun RouteMap(
                 else -> Unit
             }
         }
+        // addObserver replays ON_START / ON_RESUME up to the current state; calling them again by hand
+        // sends start after resume, which Google's navigation view rejects with a crash.
         owner.lifecycle.addObserver(obs)
-        if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) view.onStart()
-        if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.onResume()
-        onDispose { owner.lifecycle.removeObserver(obs); view.onPause(); view.onStop(); view.onDestroy() }
+        onDispose {
+            owner.lifecycle.removeObserver(obs)
+            // Undo only the steps the view went through, in order (the navigation view checks).
+            val st = owner.lifecycle.currentState
+            if (st.isAtLeast(Lifecycle.State.RESUMED)) view.onPause()
+            if (st.isAtLeast(Lifecycle.State.STARTED)) view.onStop()
+            view.onDestroy()
+        }
     }
     LaunchedEffect(view) {
         view.getMapAsync { m ->

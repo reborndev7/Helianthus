@@ -73,7 +73,8 @@ class DashService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
-        promote()
+        // Off means off: Android restarting a killed service (START_STICKY) lands here too.
+        if (!promote() || !prefs.enabled) { stopSelf(); return }
         instance = this
         startLink()
 
@@ -83,18 +84,28 @@ class DashService : Service() {
         // Once a second: expire the banner, refresh the idle card (clock, greeting, track).
         scope.launch {
             var tick = 0L
+            var idleSince = now()
             while (true) { runCatching {
                 tick++
+                // Only alive for the bike: no link, no ride, no pairing for a while means stop.
+                // Android brings it back when the bike shows up again (BikePresence).
+                if (busy()) idleSince = now()
+                else if (now() - idleSince > IDLE_STOP_MS) {
+                    Live.log("no bike for ${IDLE_STOP_MS / 60_000} min: stopping until it is back")
+                    stopSelf(); return@launch
+                }
+                updateGps()
                 if (bannerUntil != 0L && now() > bannerUntil) { bannerUntil = 0L; link?.banner("") }
                 // Every 15 s: a listener Android unbound gets asked back, or calls and music stay blank.
                 if (tick % 15 == 0L && !DashNotificationListener.connected && DashNotificationListener.granted(this@DashService))
                     DashNotificationListener.rebind(this@DashService)
-                val was = song?.first
-                song = nowPlaying()
+                // Music only matters on the dash; no link, no reading players every second.
+                song = if (Live.link.value == DashLink.State.CONNECTED) nowPlaying() else null
                 track = song?.let { (t, a) -> listOfNotNull(t, a).joinToString(" - ").ifEmpty { null } }
                 // A new song pops the banner once, so it shows during guidance too.
-                song?.first?.let { t -> if (t != was && call == null) banner(DashText.sanitize(t, prefs.latinOnly).take(DashText.BANNER_MAX).trimEnd(),
-                    now() + prefs.bannerSeconds * 1000L, BccuProtocol.NotificationIcon.INFORMATION) }
+                // A new song pops the banner once. Pause, resume or a voice prompt bringing the same song back don't.
+                song?.first?.let { t -> if (t != bannered && call == null) { bannered = t; banner(DashText.sanitize(t, prefs.latinOnly).take(DashText.BANNER_MAX).trimEnd(),
+                    now() + prefs.bannerSeconds * 1000L, BccuProtocol.NotificationIcon.INFORMATION) } }
                 // Fresh traffic and ETA on a long ride: quietly re-route from here every few minutes.
                 // Only Google routes carry traffic; without a key this would just load the free servers.
                 if (BuildConfig.GOOGLE_PLACES_KEY.isNotBlank() && guide != null && routing?.isActive != true && now() - lastRouteAt > TRAFFIC_REFRESH_MS) dest?.let { route(it, quiet = true) }
@@ -106,13 +117,14 @@ class DashService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Off, or onCreate already gave up (switched off, foreground refused): nothing to do.
+        if (!prefs.enabled || instance !== this) { stopSelf(); return START_NOT_STICKY }
         when (intent?.action) {
             ACTION_RELOAD -> { promote(); startLink(); if (symbolTest == null) show(nav?.let(::guided) ?: idleFrame()) }
             ACTION_DISCOVER -> { startLink(); link?.discover() }
             ACTION_CONNECT -> { startLink(); intent.getStringExtra(EXTRA_ADDRESS)?.let { link?.connectTo(it) } }
-            ACTION_FORGET -> { link?.forget(); prefs.bikeName = null }
             ACTION_SYMBOL_TEST -> runSymbolTest()
-            ACTION_OFF -> { prefs.enabled = false; stopSelf() }
+            ACTION_OFF -> setEnabled(this, false)
             ACTION_ROUTE_START -> route(LatLon(intent.getDoubleExtra(EXTRA_LAT, 0.0), intent.getDoubleExtra(EXTRA_LON, 0.0)))
             ACTION_ROUTE_END -> endRoute()
         }
@@ -160,11 +172,15 @@ class DashService : Service() {
 
     private var rerouting = false
 
-    /** Google Navigation's turn feed, about once a second; null when its ride ended. */
+    /** Google Navigation's turn feed, about once a second; null for no current step, or the ride ended. */
     fun onGoogleNav(frame: DashFrame?, rerouting: Boolean) {
+        // A feed message still queued after the ride ended must not put its arrow back.
+        if (frame != null && !Live.googleRide.value) return
         if (rerouting && !this.rerouting) banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
         this.rerouting = rerouting
-        if (frame != null || nav != null) setNav(frame)
+        // During a ride a message without a step (rerouting, starting) keeps the arrow that is up;
+        // null clears only once the ride ended.
+        if (frame != null) setNav(frame) else if (!Live.googleRide.value && nav != null) setNav(null)
     }
 
     fun onArrived() = banner("Arrived", now() + prefs.bannerSeconds * 1000L, BccuProtocol.NotificationIcon.TARGET_REACHED)
@@ -329,6 +345,8 @@ class DashService : Service() {
     }
 
     private var musicSeen = ""
+    /** The last song shown in a banner. */
+    private var bannered: String? = null
 
     /** Title and artist of whatever is playing. Readable because the notification listener is enabled. */
     private fun nowPlaying(): Pair<String?, String?>? = runCatching {
@@ -341,7 +359,8 @@ class DashService : Service() {
         (sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
             ?: sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_BUFFERING }
             // Some players never report "playing"; music on the speaker and one session with a song will do.
-            ?: sessions.firstOrNull { audioOn && it.metadata != null })
+            // Not on a Google ride: its voice prompts also count as music and would pick a paused player.
+            ?: sessions.firstOrNull { audioOn && !Live.googleRide.value && it.metadata != null })
             ?.metadata?.let { m ->
                 val title = (m.getString(MediaMetadata.METADATA_KEY_TITLE) ?: m.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE))?.trim()?.ifEmpty { null }
                 val artist = (m.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))?.trim()?.ifEmpty { null }
@@ -350,6 +369,30 @@ class DashService : Service() {
     }.onFailure { if (musicSeen != "refused") { musicSeen = "refused"; Live.log("music: Android refused access ($it)") } }.getOrNull()
 
     private var gpsOn = false
+    /** The foreground service carries the location type, so GPS may run. */
+    private var gpsAllowed = false
+
+    /**
+     * Something worth staying awake for: the bike linked, a pairing scan, a ride, a symbol test, a call.
+     * Not an attempt to connect: a bike that never answers must not keep the phone busy forever.
+     */
+    private fun busy() = Live.link.value == DashLink.State.CONNECTED || Live.link.value == DashLink.State.SCANNING || guide != null || routing?.isActive == true ||
+        Live.googleRide.value || symbolTest?.isActive == true || call != null
+
+    /**
+     * GPS only while it is used: speed and trip on a linked dash, or an in-app route.
+     * Off otherwise, the biggest battery cost there is. Google rides bring their own.
+     */
+    @Suppress("MissingPermission") // gpsAllowed implies the permission
+    private fun updateGps() {
+        val want = gpsAllowed && (Live.link.value == DashLink.State.CONNECTED || guide != null || routing?.isActive == true)
+        if (want == gpsOn) return
+        val lm = getSystemService(LocationManager::class.java)
+        if (want) lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, gpsListener, mainLooper)
+        else { lm.removeUpdates(gpsListener); lastFix = null; Live.speedKmh.value = 0 }
+        gpsOn = want
+        Live.log(if (want) "gps on" else "gps off")
+    }
 
     /**
      * Run in the foreground, with GPS when allowed. Android refuses location from the
@@ -357,20 +400,15 @@ class DashService : Service() {
      * the service, so it falls back to Bluetooth only; opening the app calls this again
      * (ACTION_RELOAD) and adds GPS then.
      */
-    private fun promote() {
+    private fun promote(): Boolean {
         val bt = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         val withGps = has(this, Manifest.permission.ACCESS_FINE_LOCATION) && runCatching {
             startForeground(NOTIF_ID, notice(), bt or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         }.isSuccess
         if (!withGps) runCatching { startForeground(NOTIF_ID, notice(), bt) }
-            .onFailure { Live.log("can't run in the background yet: open Helianthus once"); stopSelf(); return }
-        if (withGps && !gpsOn) { startGps(); gpsOn = true }
-    }
-
-    @Suppress("MissingPermission") // checked in promote
-    private fun startGps() {
-        getSystemService(LocationManager::class.java)
-            .requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, gpsListener, mainLooper)
+            .onFailure { Live.log("can't run in the background yet: open Helianthus once"); stopSelf(); return false }
+        gpsAllowed = gpsAllowed || withGps
+        return true
     }
 
     // Trip counts only good fixes while moving, so GPS jitter at a standstill adds nothing.
@@ -444,7 +482,6 @@ class DashService : Service() {
         const val ACTION_RELOAD = "dev.ktmdash.RELOAD"
         const val ACTION_DISCOVER = "dev.ktmdash.DISCOVER"
         const val ACTION_CONNECT = "dev.ktmdash.CONNECT"
-        const val ACTION_FORGET = "dev.ktmdash.FORGET"
         const val EXTRA_ADDRESS = "address"
         const val ACTION_SYMBOL_TEST = "dev.ktmdash.SYMBOL_TEST"
         const val ACTION_OFF = "dev.ktmdash.OFF"
@@ -454,23 +491,46 @@ class DashService : Service() {
         const val EXTRA_LON = "lon"
         const val REROUTE_MS = 15_000L
         const val TRAFFIC_REFRESH_MS = 5 * 60_000L
+        /** Without the bike (and no ride), the service stops after this long. */
+        const val IDLE_STOP_MS = 3 * 60_000L
 
-        fun startRoute(ctx: Context, to: LatLon) = Prefs(ctx).run { enabled = true }.let { ctx.startForegroundService(
-            Intent(ctx, DashService::class.java).setAction(ACTION_ROUTE_START).putExtra(EXTRA_LAT, to.lat).putExtra(EXTRA_LON, to.lon)) }
+        fun startRoute(ctx: Context, to: LatLon) = start(ctx, ACTION_ROUTE_START) {
+            it.putExtra(EXTRA_LAT, to.lat).putExtra(EXTRA_LON, to.lon) }
 
         private fun has(ctx: Context, p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
         fun hasBluetooth(ctx: Context) =
             has(ctx, Manifest.permission.BLUETOOTH_CONNECT) && has(ctx, Manifest.permission.BLUETOOTH_SCAN)
 
-        /** Starts the service unless the rider turned Helianthus off. */
-        fun start(ctx: Context, action: String? = null) {
-            if (Prefs(ctx).enabled) ctx.startForegroundService(Intent(ctx, DashService::class.java).setAction(action))
+        /** Delivers [action] only to a service already running; never starts one (screen tweaks, not rides). */
+        fun poke(ctx: Context, action: String) {
+            if (instance != null) ctx.startService(Intent(ctx, DashService::class.java).setAction(action))
+        }
+
+        /**
+         * Starts the service unless the rider turned Helianthus off. Android may refuse a start
+         * from the background; that is logged, never a crash.
+         */
+        fun start(ctx: Context, action: String? = null, extras: (Intent) -> Unit = {}) {
+            if (!Prefs(ctx).enabled) return
+            runCatching { ctx.startForegroundService(Intent(ctx, DashService::class.java).setAction(action).also(extras)) }
+                .onFailure { Live.log("Android refused to start the link: ${it.message}") }
+        }
+
+        /** Forget the bike: its keys, its name and Android's watch for it. Works with Helianthus off too. */
+        fun forget(ctx: Context) {
+            instance?.link?.forget()
+            DashLink.clearKeys(ctx)
+            Prefs(ctx).bikeName = null
+            BikePresence.forget(ctx)
         }
 
         fun setEnabled(ctx: Context, on: Boolean) {
             Prefs(ctx).enabled = on
-            if (on) start(ctx, ACTION_RELOAD) else ctx.stopService(Intent(ctx, DashService::class.java))
+            if (on) return start(ctx, ACTION_RELOAD)
+            // Off means everything: Google's guidance runs its own GPS and voice, so it ends too.
+            dev.ktmdash.nav.GoogleNav.stop()
+            ctx.stopService(Intent(ctx, DashService::class.java))
         }
     }
 }
