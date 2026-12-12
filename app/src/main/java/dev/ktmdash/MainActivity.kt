@@ -90,6 +90,16 @@ class MainActivity : ComponentActivity() {
 
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         DashService.start(this, DashService.ACTION_RELOAD)
+        // Battery saver is the usual reason a ride's link stops halfway: ask once to be left running.
+        if (!getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) runCatching {
+            startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                android.net.Uri.parse("package:$packageName")))
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!DashNotificationListener.connected && DashNotificationListener.granted(this)) DashNotificationListener.rebind(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -43,6 +43,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.ktmdash.BuildConfig
+import dev.ktmdash.nav.GoogleNav
 import dev.ktmdash.DashService
 import dev.ktmdash.Live
 import dev.ktmdash.Prefs
@@ -109,6 +110,7 @@ fun NavigateScreen(petals: Backdrop) {
     val gps by Live.here.collectAsState()
     val note by Live.routeNote.collectAsState()
     val full by Live.mapFullscreen.collectAsState()
+    val googleRide by Live.googleRide.collectAsState()
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<Place>()) }
     var searched by remember { mutableStateOf(false) }
@@ -189,6 +191,16 @@ fun NavigateScreen(petals: Backdrop) {
         // Bottom room: the tab bar floats over the map unless it is full screen.
         val bottom = if (full) 20.dp else 108.dp
         val top = Modifier.fillMaxWidth().then(if (full) Modifier.statusBarsPadding() else Modifier).padding(start = 16.dp, end = 16.dp, top = 4.dp)
+
+        if (googleRide) {
+            // Google draws the whole ride: turn card, lanes, speed limit, ETA, recentre.
+            GoogleNavView(Modifier.fillMaxSize())
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = bottom + 64.dp),
+            ) { OrangeButton("End route") { GoogleNav.stop() } }
+            return@BoxWithConstraints
+        }
 
         if (ride != null) {
             Column(top, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -273,7 +285,10 @@ fun NavigateScreen(petals: Backdrop) {
                     }
                 }
                 OrangeButton("Start route", enabled = p.lat != null) {
-                    DashService.startRoute(ctx, LatLon(p.lat ?: return@OrangeButton, p.lon ?: return@OrangeButton))
+                    val to = LatLon(p.lat ?: return@OrangeButton, p.lon ?: return@OrangeButton)
+                    val act = ctx as? android.app.Activity
+                    if (GoogleNav.available && act != null) GoogleNav.start(act, to.lat, to.lon, p.name, p.googleId, twoWheeler) { DashService.startRoute(ctx, to) }
+                    else DashService.startRoute(ctx, to)
                 }
                 note?.let { Text(it, style = T.Sub.copy(color = C.OrangeText)) }
             } else {
@@ -425,6 +440,8 @@ private fun RouteMap(
     route: Route?, rider: LatLon?, pin: LatLon?, follow: Boolean, recenter: Int, modifier: Modifier,
     onLongPress: (LatLon) -> Unit,
 ) {
+    // Constant per build, so the branch never flips between compositions.
+    if (BuildConfig.GOOGLE_PLACES_KEY.isNotBlank()) return GoogleRouteMap(route, rider, pin, follow, recenter, modifier, onLongPress)
     val ctx = LocalContext.current
     val longPress by rememberUpdatedState(onLongPress)
     val view = remember {

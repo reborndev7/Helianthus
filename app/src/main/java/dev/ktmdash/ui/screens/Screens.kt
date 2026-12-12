@@ -618,6 +618,7 @@ fun LicencesScreen(petals: Backdrop) {
     val licences = listOf(
         Triple("KTM-Nav-GEN3", "Dash protocol and navigation parsing are adapted from this project.", "KTM-Nav-GEN3.txt"),
         Triple("Barlow, Saira, Bricolage Grotesque", "Fonts, SIL Open Font License 1.1.", "OFL.txt"),
+        Triple("Google Navigation SDK", "Maps, routing and voice guidance on a ride.", "GoogleNavigationSDK-NOTICE.txt"),
     )
     ScreenColumn {
         for ((name, what, file) in licences) {

@@ -45,6 +45,8 @@ class PlaceSearch(
         if (query.isBlank()) return emptyList()
         val providers = listOfNotNull(
             if (googleKey.isNotBlank()) GOOGLE to { google(query, nearLat, nearLon) } else null,
+            // Autocomplete wants a name's start; Text Search reads a whole phrase ("ktm service centre whitefield").
+            if (googleKey.isNotBlank()) GOOGLE_TEXT to { googleText(query, nearLat, nearLon) } else null,
             if (geoapifyKey.isNotBlank()) GEOAPIFY to { geoapify(query, nearLat, nearLon) } else null,
             PHOTON to { photon(query, nearLat, nearLon) },
         )
@@ -56,7 +58,7 @@ class PlaceSearch(
                 res.code == 429 || res.code == 403 -> benchedUntil[name] = nextMidnight()
                 res.code in 200..299 -> {
                     val found = runCatching {
-                        when (name) { GOOGLE -> parseGoogle(res.body); GEOAPIFY -> parseGeoapify(res.body); else -> parsePhoton(res.body) }
+                        when (name) { GOOGLE -> parseGoogle(res.body); GOOGLE_TEXT -> parseGoogleNearby(res.body); GEOAPIFY -> parseGeoapify(res.body); else -> parsePhoton(res.body) }
                     }.getOrElse { benchedUntil[name] = clock() + COOLDOWN_MS; null }
                     // Nothing from one provider: ask the next, it may know the place (OSM names houses Google lacks, and back).
                     if (!found.isNullOrEmpty()) return found
@@ -78,6 +80,19 @@ class PlaceSearch(
         return http(Request(
             "https://places.googleapis.com/v1/places:autocomplete",
             mapOf("X-Goog-Api-Key" to googleKey, "Content-Type" to "application/json") + androidHeaders,
+            body.toString(),
+        ))
+    }
+
+    private fun googleText(q: String, lat: Double?, lon: Double?): Response {
+        val body = JSONObject().put("textQuery", q).put("regionCode", "in").put("pageSize", 8)
+        if (lat != null && lon != null) body.put("locationBias", JSONObject().put("circle", JSONObject()
+            .put("center", JSONObject().put("latitude", lat).put("longitude", lon))
+            .put("radius", 50_000.0)))
+        return http(Request(
+            "https://places.googleapis.com/v1/places:searchText",
+            mapOf("X-Goog-Api-Key" to googleKey, "Content-Type" to "application/json",
+                "X-Goog-FieldMask" to "places.id,places.displayName,places.formattedAddress,places.location") + androidHeaders,
             body.toString(),
         ))
     }
@@ -156,11 +171,13 @@ class PlaceSearch(
 
     companion object {
         const val GOOGLE = "google"
+        const val GOOGLE_TEXT = "google-text"
         const val GEOAPIFY = "geoapify"
         const val PHOTON = "photon"
         private const val INDIA_BBOX = "68.1,6.5,97.4,35.7"
         const val COOLDOWN_MS = 5 * 60_000L
-        const val TIMEOUT_MS = 2_500
+        // Mobile data on a ride is slow; a too-short wait benches Google and drops to weaker search.
+        const val TIMEOUT_MS = 5_000
         /** Naming a dropped pin isn't typed live, so it can wait longer on a slow connection. */
         const val PIN_TIMEOUT_MS = 6_000
         /** How far from a dropped pin a place may be to be offered as its name. */

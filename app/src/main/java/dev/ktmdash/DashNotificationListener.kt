@@ -20,6 +20,7 @@ class DashNotificationListener : NotificationListenerService() {
 
         // Calls first: a CallStyle notification (WhatsApp, Teams, newer dialers) often has no
         // title or text at all, only the caller as a Person.
+        val voip = sbn.packageName in CallText.VOIP_APPS
         if (isCall(sbn, title, text)) {
             callKey = sbn.key
             val incoming = x.getInt(Notification.EXTRA_CALL_TYPE) == Notification.CallStyle.CALL_TYPE_INCOMING
@@ -28,6 +29,9 @@ class DashNotificationListener : NotificationListenerService() {
             val people = (x.getParcelableArrayList<android.app.Person>(Notification.EXTRA_PEOPLE_LIST) ?: arrayListOf())
                 .mapNotNull { it.name?.toString() }
             val (answerAt, endAt) = CallText.actions(n.actions.orEmpty().map { it.title?.toString() })
+            // What the app really sent, so a wrong or missing caller can be fixed from the exported log.
+            Live.log("call note ${sbn.packageName}: title='$title' text='$text' person='${person?.name}' people=$people " +
+                "type=${x.getInt(Notification.EXTRA_CALL_TYPE)} convo='${x.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)}'")
             val ringing = incoming || (n.fullScreenIntent != null && answerAt != null)
             onCall(DashService.Call(
                 name = CallText.callerName(title, text, person?.name?.toString(), people, appLabel(sbn.packageName)),
@@ -39,6 +43,8 @@ class DashNotificationListener : NotificationListenerService() {
             ))
             return
         }
+        // A VoIP app's notification that wasn't taken for a call: logged so a missed call format shows up.
+        if (voip) Live.log("voip note ${sbn.packageName}: cat=${n.category} ongoing=${sbn.isOngoing} fsi=${n.fullScreenIntent != null} title='$title' text='$text'")
         if (title.isEmpty() && text.isEmpty()) return
 
         if (isGuidance(sbn)) {
@@ -69,7 +75,19 @@ class DashNotificationListener : NotificationListenerService() {
         else if (sbn.packageName in Prefs(this).allowed) countUnread()
     }
 
-    override fun onListenerConnected() = countUnread()
+    override fun onListenerConnected() {
+        connected = true
+        Live.log("notifications: connected")
+        countUnread()
+    }
+
+    // Android drops the listener after an app update or under memory pressure, and calls, music
+    // and messages all go quiet with it. Ask straight away to be bound again.
+    override fun onListenerDisconnected() {
+        connected = false
+        Live.log("notifications: disconnected, asking Android to reconnect")
+        rebind(this)
+    }
 
     /** Messages still in the shade from the apps the rider forwards: the dash's "unread" count. */
     private fun countUnread() {
@@ -114,6 +132,16 @@ class DashNotificationListener : NotificationListenerService() {
     companion object {
         /** The notification of the call on the dash now, so its removal clears the banner. */
         private var callKey: String? = null
+
+        /** Bound by Android right now. Calls, music and messages need it. */
+        @Volatile var connected = false; private set
+
+        fun granted(ctx: android.content.Context) = ctx.getSystemService(android.app.NotificationManager::class.java)
+            .isNotificationListenerAccessGranted(android.content.ComponentName(ctx, DashNotificationListener::class.java))
+
+        fun rebind(ctx: android.content.Context) = runCatching {
+            requestRebind(android.content.ComponentName(ctx, DashNotificationListener::class.java))
+        }.onFailure { Live.log("notifications: rebind refused ($it)") }
         val NAV_APPS = setOf("com.google.android.apps.maps", "net.osmand", "net.osmand.plus")
     }
 }

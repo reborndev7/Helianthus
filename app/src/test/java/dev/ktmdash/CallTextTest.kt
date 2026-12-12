@@ -20,6 +20,12 @@ class CallTextTest {
         assertEquals("Ravi K", CallText.callerName("Incoming video call", "Ravi K", null, appLabel = "WhatsApp"))
     }
 
+    @Test fun appNameTitleIsNeverTheCaller() {
+        // Label from Prefs is "Teams", title says "Microsoft Teams": the name is in the text.
+        assertEquals("Priya Sharma", CallText.callerName("Microsoft Teams", "Priya Sharma", null, appLabel = "Teams"))
+        assertEquals("Ravi K", CallText.callerName("WhatsApp Business", "Ravi K", null, appLabel = "WhatsApp"))
+    }
+
     @Test fun teamsWordings() {
         assertEquals("Priya Sharma", CallText.callerName("Priya Sharma is calling you", "", null, appLabel = "Microsoft Teams"))
         assertEquals("Priya Sharma", CallText.callerName("Microsoft Teams", "Incoming call from Priya Sharma", null, appLabel = "Microsoft Teams"))

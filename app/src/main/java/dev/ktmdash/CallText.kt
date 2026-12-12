@@ -41,7 +41,9 @@ object CallText {
      * is just the app and as the last resort.
      */
     fun callerName(title: String?, text: String?, person: String?, people: List<String> = emptyList(), appLabel: String? = null): String {
-        fun usable(s: String?) = s?.trim()?.takeIf { it.isNotEmpty() && !isCallPhrase(it) && !it.equals(appLabel, ignoreCase = true) }
+        fun usable(s: String?) = s?.trim()?.takeIf {
+            it.isNotEmpty() && !isCallPhrase(it) && !it.equals(appLabel, ignoreCase = true) && !APP_NAME.matches(it)
+        }
         fun named(s: String?): String? {
             val t = s?.trim().orEmpty()
             FROM.find(t)?.let { return it.groupValues[1].trim().trimEnd('.', '…') }
@@ -55,6 +57,9 @@ object CallText {
             ?: appLabel?.let { "$it call" }
             ?: "Call"
     }
+
+    /** The app's own name as a title ("Microsoft Teams", "WhatsApp Business"): never the caller. */
+    private val APP_NAME = Regex("""(?:microsoft\s+)?teams|whatsapp(?:\s+business)?|telegram|signal""", RegexOption.IGNORE_CASE)
 
     private val ANSWER = Regex("""\b(answer|accept|pick up|join)\b""", RegexOption.IGNORE_CASE)
     private val END = Regex("""\b(decline|reject|hang ?up|end( call)?|leave|dismiss)\b""", RegexOption.IGNORE_CASE)

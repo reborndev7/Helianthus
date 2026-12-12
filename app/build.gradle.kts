@@ -8,22 +8,26 @@ plugins {
 
 android {
     namespace = "dev.ktmdash"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "dev.ktmdash"
         minSdk = 31
-        targetSdk = 35
+        targetSdk = 36
         // CI sets VERSION_CODE (run number + 200) so each build installs over the last.
         versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = "0.1.$versionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Every Android phone sold in years is 64-bit ARM; the other three CPU types only made the APK huge.
+        ndk { abiFilters += "arm64-v8a" }
 
         // Search keys live in local.properties (gitignored), never in source.
         val local = Properties().apply {
             rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
         }
         buildConfigField("String", "GOOGLE_PLACES_KEY", "\"${local.getProperty("GOOGLE_PLACES_KEY", "")}\"")
+        // Maps SDK for Android reads its key from the manifest.
+        manifestPlaceholders["mapsKey"] = local.getProperty("GOOGLE_PLACES_KEY", "")
         buildConfigField("String", "GEOAPIFY_KEY", "\"${local.getProperty("GEOAPIFY_KEY", "")}\"")
     }
 
@@ -47,12 +51,17 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true // Navigation SDK needs it
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
 }
+
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
+// The Navigation SDK bundles its own Maps SDK; a second copy breaks the build.
+configurations.all { exclude(group = "com.google.android.gms", module = "play-services-maps") }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
@@ -64,7 +73,11 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
-    implementation("org.maplibre.gl:android-sdk:11.8.8") // newer lines need Kotlin 2.2; this project is on 2.0
+    // Google's turn-by-turn, map and voice guidance, used when a Google key is built in. Includes the Maps SDK.
+    // 7.9.x pairs with AGP 8.13; 8.x needs AGP 9.
+    implementation("com.google.android.libraries.navigation:navigation:7.9.1")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    implementation("org.maplibre.gl:android-sdk:11.8.8") // keyless builds only
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303") // real org.json; Android's is a stub in JVM tests

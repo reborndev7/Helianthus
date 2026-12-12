@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 import dev.ktmdash.ble.BccuProtocol.TurnIcon
 import dev.ktmdash.ble.DashFrame
 import dev.ktmdash.ble.DashLink
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,7 +49,9 @@ import java.util.Calendar
  */
 class DashService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // A bug in one task is logged, never allowed to take the whole service (and the ride) down.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
+        CoroutineExceptionHandler { _, e -> Live.log("error: ${e.stackTraceToString().take(600)}") })
     private lateinit var prefs: Prefs
     private var link: DashLink? = null
     private var nav: DashFrame? = null
@@ -75,17 +78,28 @@ class DashService : Service() {
         startLink()
 
         pendingCall?.let { pendingCall = null; onCall(it) }
+        Exits.log(this)
 
         // Once a second: expire the banner, refresh the idle card (clock, greeting, track).
         scope.launch {
-            while (true) {
+            var tick = 0L
+            while (true) { runCatching {
+                tick++
                 if (bannerUntil != 0L && now() > bannerUntil) { bannerUntil = 0L; link?.banner("") }
-                song = if (wantsTrack()) nowPlaying() else null
+                // Every 15 s: a listener Android unbound gets asked back, or calls and music stay blank.
+                if (tick % 15 == 0L && !DashNotificationListener.connected && DashNotificationListener.granted(this@DashService))
+                    DashNotificationListener.rebind(this@DashService)
+                val was = song?.first
+                song = nowPlaying()
                 track = song?.let { (t, a) -> listOfNotNull(t, a).joinToString(" - ").ifEmpty { null } }
+                // A new song pops the banner once, so it shows during guidance too.
+                song?.first?.let { t -> if (t != was && call == null) banner(DashText.sanitize(t, prefs.latinOnly).take(DashText.BANNER_MAX).trimEnd(),
+                    now() + prefs.bannerSeconds * 1000L, BccuProtocol.NotificationIcon.INFORMATION) }
                 // Fresh traffic and ETA on a long ride: quietly re-route from here every few minutes.
                 // Only Google routes carry traffic; without a key this would just load the free servers.
                 if (BuildConfig.GOOGLE_PLACES_KEY.isNotBlank() && guide != null && routing?.isActive != true && now() - lastRouteAt > TRAFFIC_REFRESH_MS) dest?.let { route(it, quiet = true) }
                 if (symbolTest == null) show(nav?.let(::guided) ?: idleFrame())
+            }.onFailure { Live.log("tick error: $it") }
                 delay(1_000)
             }
         }
@@ -141,8 +155,19 @@ class DashService : Service() {
 
     /** Guidance update from Maps; null when guidance ended. Ignored while the app routes. */
     fun onNav(frame: DashFrame?) {
-        if (guide == null) setNav(frame)
+        if (guide == null && !Live.googleRide.value) setNav(frame)
     }
+
+    private var rerouting = false
+
+    /** Google Navigation's turn feed, about once a second; null when its ride ended. */
+    fun onGoogleNav(frame: DashFrame?, rerouting: Boolean) {
+        if (rerouting && !this.rerouting) banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
+        this.rerouting = rerouting
+        if (frame != null || nav != null) setNav(frame)
+    }
+
+    fun onArrived() = banner("Arrived", now() + prefs.bannerSeconds * 1000L, BccuProtocol.NotificationIcon.TARGET_REACHED)
 
     private fun setNav(frame: DashFrame?) {
         nav = frame
@@ -215,10 +240,7 @@ class DashService : Service() {
         val s = g.update(here)
         Live.guide.value = s
         when {
-            s.arrived -> {
-                endRoute()
-                banner("Arrived", now() + prefs.bannerSeconds * 1000L, BccuProtocol.NotificationIcon.TARGET_REACHED)
-            }
+            s.arrived -> { endRoute(); onArrived() }
             s.offRoute && now() - lastRouteAt > REROUTE_MS -> {
                 banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
                 dest?.let { route(it) }
@@ -243,9 +265,6 @@ class DashService : Service() {
 
     private fun battery() = getSystemService(BatteryManager::class.java)
         .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
-
-    private fun wantsTrack() = DashText.NavItem.MUSIC in prefs.navLayout.values ||
-        prefs.layout.values.any { it in setOf(DashText.Item.MUSIC, DashText.Item.RIDER, DashText.Item.SONG, DashText.Item.ARTIST) }
 
     // ---- handlebar buttons ----
 
@@ -318,10 +337,13 @@ class DashService : Service() {
         // What the phone reports, logged when it changes: a player that never says "playing" shows here.
         val seen = sessions.joinToString { "${it.packageName} state ${it.playbackState?.state}" }.ifEmpty { "no media sessions" }
         if (seen != musicSeen) { musicSeen = seen; Live.log("music: $seen") }
+        val audioOn = getSystemService(AudioManager::class.java).isMusicActive
         (sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-            ?: sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_BUFFERING })
+            ?: sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_BUFFERING }
+            // Some players never report "playing"; music on the speaker and one session with a song will do.
+            ?: sessions.firstOrNull { audioOn && it.metadata != null })
             ?.metadata?.let { m ->
-                val title = m.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim()?.ifEmpty { null }
+                val title = (m.getString(MediaMetadata.METADATA_KEY_TITLE) ?: m.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE))?.trim()?.ifEmpty { null }
                 val artist = (m.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))?.trim()?.ifEmpty { null }
                 if (title == null && artist == null) null else title to artist
             }
@@ -362,7 +384,7 @@ class DashService : Service() {
         Live.tripKm.value = (tripMeters / 1000).toInt()
         val here = LatLon(loc.latitude, loc.longitude)
         Live.here.value = here
-        if (loc.accuracy <= 50f) follow(here)
+        if (loc.accuracy <= 50f) runCatching { follow(here) }.onFailure { Live.log("guide error: $it") }
     }
 
     // ---- symbol test (Pairing screen): every arrow, 1.2 s each ----

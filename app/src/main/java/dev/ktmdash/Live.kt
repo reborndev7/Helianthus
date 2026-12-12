@@ -34,6 +34,8 @@ object Live {
     val here = MutableStateFlow<dev.ktmdash.nav.LatLon?>(null)
     /** Set while a route is being fetched or re-fetched; a short reason when it failed. */
     val routeNote = MutableStateFlow<String?>(null)
+    /** Google Navigation is guiding the ride (its own map and voice); [route] stays null then. */
+    val googleRide = MutableStateFlow(false)
     /** The Navigate map fills the whole screen, title and tab bar hidden. */
     val mapFullscreen = MutableStateFlow(false)
 

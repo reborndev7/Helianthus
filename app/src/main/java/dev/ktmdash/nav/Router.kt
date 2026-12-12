@@ -99,7 +99,7 @@ class Router(
         const val TIMEOUT_MS = 10_000
         private const val UA = "Helianthus-Android"
 
-        private fun rab(exit: Int, lh: Boolean) =
+        internal fun rab(exit: Int, lh: Boolean) =
             TurnIcon.entries.first { it.name == "RAB_SECT_${exit.coerceIn(1, 16)}_${if (lh) "LH" else "RH"}" }
 
         /** Valhalla maneuver types, from its API reference. */

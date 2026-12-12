@@ -19,7 +19,7 @@ class PlaceSearchTest {
 
     private fun search(google: () -> PlaceSearch.Response) = PlaceSearch("g", "a", http = { req ->
         val isGoogle = req.url.contains("googleapis")
-        calls += if (isGoogle) "google" else "geoapify"
+        calls += if (req.url.contains("searchText")) "google-text" else if (isGoogle) "google" else "geoapify"
         if (isGoogle) google() else PlaceSearch.Response(200, geoOk)
     }, clock = { now })
 
@@ -33,19 +33,19 @@ class PlaceSearchTest {
         val s = search { PlaceSearch.Response(429, "{}") }
         assertEquals(13.37, s.search("nandi").single().lat!!, 0.0)
         s.search("nandi again")
-        assertEquals(listOf("google", "geoapify", "geoapify"), calls) // Google not retried
+        assertEquals(listOf("google", "google-text", "geoapify", "geoapify"), calls) // Google not retried
         now += 25 * 3_600_000L
         s.search("next day")
-        assertEquals("google", calls[3])
+        assertEquals("google", calls[4])
     }
 
     @Test fun timeoutCoolsDownThenRetries() {
         val s = search { throw IOException("timeout") }
         s.search("a"); s.search("b")
-        assertEquals(listOf("google", "geoapify", "geoapify"), calls)
+        assertEquals(listOf("google", "google-text", "geoapify", "geoapify"), calls)
         now += PlaceSearch.COOLDOWN_MS + 1
         s.search("c")
-        assertEquals("google", calls[3])
+        assertEquals("google", calls[4])
     }
 
     @Test fun noKeysStillSearchesWithPhoton() {
@@ -74,7 +74,20 @@ class PlaceSearchTest {
     @Test fun emptyGoogleAsksTheNext() {
         val s = search { PlaceSearch.Response(200, """{"suggestions":[]}""") }
         assertEquals("Nandi Hills", s.search("sunny woods").single().name)
-        assertEquals(listOf("google", "geoapify"), calls)
+        assertEquals(listOf("google", "google-text", "geoapify"), calls)
+    }
+
+    @Test fun textSearchFindsWhatAutocompleteMissed() {
+        val text = """{"places":[{"id":"ChIJ9","displayName":{"text":"KTM Service Centre"},"formattedAddress":"Whitefield, Bengaluru",
+            "location":{"latitude":12.97,"longitude":77.75}}]}"""
+        val s = PlaceSearch("g", "a", http = { req ->
+            calls += req.url
+            PlaceSearch.Response(200, if (req.url.contains("searchText")) text else """{"suggestions":[]}""")
+        })
+        val p = s.search("ktm service centre whitefield").single()
+        assertEquals("KTM Service Centre", p.name)
+        assertEquals(77.75, p.lon!!, 0.0)
+        assertEquals(2, calls.size) // Geoapify never asked
     }
 
     @Test fun nearbyMergesGoogleAndOsm() {
