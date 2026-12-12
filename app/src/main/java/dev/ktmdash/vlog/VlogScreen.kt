@@ -33,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -69,7 +71,8 @@ fun VlogScreen() {
     DisposableEffect(Unit) { onDispose { cam.release() } }
     val recording by cam.recording.collectAsState()
     val problem by cam.problem.collectAsState()
-    var lens by remember { mutableStateOf(cam.current) }
+    val zoom by cam.zoom.collectAsState()
+    var front by remember { mutableStateOf(cam.isFront) }
     var stabilize by remember { mutableStateOf(true) }
     var helmet by remember { mutableStateOf(cam.helmetAvailable()) }
     var seconds by remember { mutableStateOf(0) }
@@ -97,6 +100,13 @@ fun VlogScreen() {
                 modifier = Modifier.aspectRatio(cam.aspect).clip(RoundedCornerShape(16.dp))
                     .then(if (recording) Modifier.border(2.dp, Color(0xFFE5484D), RoundedCornerShape(16.dp)) else Modifier),
             )
+            // Pinch anywhere on the picture to zoom.
+            Box(Modifier.matchParentSize().pointerInput(Unit) {
+                detectTransformGestures { _, _, scale, _ -> if (scale != 1f) cam.zoomTo(cam.zoom.value * scale) }
+            })
+            Text("%.1fx".format(zoom), style = T.Body.copy(color = Color.White, fontSize = 13.sp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
             if (recording) Text("● %d:%02d".format(seconds / 60, seconds % 60),
                 style = T.Body.copy(color = Color.White, fontSize = 15.sp),
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
@@ -105,11 +115,13 @@ fun VlogScreen() {
         problem?.let { Text(it, style = T.Sub.copy(color = C.OrangeText), modifier = Modifier.padding(top = 8.dp)) }
 
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            for (l in cam.lenses) Chip(l.label, l == lens) {
-                if (cam.use(l)) lens = l else cam.problem.value = "Stop recording to switch to this lens."
+            // Quick zooms: the ultra-wide when the phone lets us reach it, the main lens, and 2x.
+            val stops = if (front) listOf(1f) else listOfNotNull(cam.wideLabel()?.removeSuffix("x")?.toFloatOrNull(), 1f, 2f.takeIf { cam.maxZoom >= 2f })
+            for (z in stops) Chip(if (z % 1f == 0f) "${z.toInt()}x" else "%.1fx".format(z), kotlin.math.abs(zoom - z) < .05f) {
+                if (!cam.zoomTo(z)) cam.problem.value = "Stop recording to switch to the ultra-wide."
             }
-            if (cam.canStabilize()) Chip(if (stabilize) "Stabilizer on" else "Stabilizer off", stabilize) {
-                stabilize = !stabilize; cam.stabilizer(stabilize)
+            if (cam.hasFront) Chip(if (front) "Back camera" else "Selfie", false, enabled = !recording) {
+                if (cam.flip()) { front = cam.isFront; cam.problem.value = null }
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -117,6 +129,9 @@ fun VlogScreen() {
             Chip(if (helmet && haveHelmet) "Helmet mic" else "Phone mic", helmet && haveHelmet, enabled = !recording) {
                 if (!haveHelmet) cam.problem.value = "No Bluetooth helmet connected. Connect it, then tap again."
                 else { helmet = !helmet; cam.problem.value = null }
+            }
+            if (cam.canStabilize()) Chip(if (stabilize) "Stabilizer" else "No stabilizer", stabilize) {
+                stabilize = !stabilize; cam.stabilizer(stabilize)
             }
             Box(Modifier.weight(1f))
             // Record / stop.
