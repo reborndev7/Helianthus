@@ -5,22 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="strict-origin">
-<meta name="theme-color" content="#0b0b0c">
+<meta name="theme-color" content="#69685f">
 <title>Helianthus live ride</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="map" aria-label="Map of the rider's position"></div>
+<img id="duke" src="duke.webp" width="1000" height="696" alt="">
+<div id="map" role="region" aria-label="Map of the rider's position"></div>
 <button id="centre" type="button" hidden>Follow the rider</button>
 <main id="panel">
   <h1 id="title" role="status">Opening the ride</h1>
   <p id="sub"></p>
   <dl id="facts" hidden>
-    <div><dt>Speed</dt><dd id="speed"></dd></div>
+    <div class="hot"><dt>Speed</dt><dd><span id="speed"></span> <small>km/h</small></dd></div>
     <div id="etaBox" hidden><dt>Arrives</dt><dd id="eta"></dd></div>
   </dl>
-  <a id="maps" hidden target="_blank" rel="noopener noreferrer">Open this spot in Google Maps</a>
+  <a id="maps" hidden target="_blank" rel="noopener noreferrer">Open this spot in Google Maps
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>
 </main>
 <script src="config.js"></script>
 <script src="app.js"></script>

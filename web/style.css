@@ -1,27 +1,40 @@
-@font-face { font-family: Barlow; src: url(fonts/barlow_regular.ttf); font-weight: 400; font-display: swap; }
-@font-face { font-family: Barlow; src: url(fonts/barlow_semibold.ttf); font-weight: 600; font-display: swap; }
-@font-face { font-family: Bricolage; src: url(fonts/bricolage_bold.ttf); font-weight: 700; font-display: swap; }
+/* The app's look (ui/Kit.kt and ui/Art.kt): sage mist, smoked glass, one orange. */
+@font-face { font-family: Urbanist; src: url(fonts/urbanist.ttf); font-weight: 100 900; font-display: swap; }
 
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
-html, body { height: 100%; background: #0b0b0c; color: #f4f4f5; font: 400 16px/1.45 Barlow, system-ui, sans-serif; }
-body { display: flex; flex-direction: column; height: 100dvh; }
-#map { flex: 1; min-height: 0; display: grid; place-items: center; color: #a1a1aa; }
+html { height: 100%; background: #5f685f; }
+body { height: 100dvh; overflow: hidden; position: relative; color: #fff; font: 400 16px/1.4 Urbanist, system-ui, sans-serif;
+  background: linear-gradient(transparent 74%, #20251fb3), radial-gradient(circle at 23% 10%, #a58f7680, #a58f7600 min(80vw, 640px)),
+    radial-gradient(circle at 90% 46%, #a3ad9f4d, #a3ad9f00 min(75vw, 640px)), linear-gradient(#545c53, #69685f 26%, #5f685f 55%, #474e48); }
 
-#panel { padding: 18px 20px calc(18px + env(safe-area-inset-bottom)); background: #141517; border-top: 1px solid #2e3034; }
-h1 { font: 700 24px/1.2 Bricolage, Barlow, sans-serif; letter-spacing: -.01em; overflow-wrap: anywhere; }
-#sub { color: #a1a1aa; margin-top: 4px; }
-#sub.late { color: #ff8a3d; }
-dl { display: flex; gap: 36px; margin-top: 14px; }
-dt { color: #a1a1aa; font-size: 14px; }
-dd { font-weight: 600; font-size: 22px; font-variant-numeric: tabular-nums; }
-#maps { display: inline-flex; align-items: center; min-height: 44px; margin-top: 8px; color: #ff8a3d; text-underline-offset: 3px; }
+/* Behind the map, so it shows while there is none: waiting, ended, a broken link. */
+#duke { position: absolute; left: 3%; top: 7%; width: min(150vw, 85vh); height: auto; filter: drop-shadow(0 26px 22px #12150f99); }
+#map { position: absolute !important; inset: 0; padding-top: calc(24px + env(safe-area-inset-top)); text-align: center; font-weight: 500; }
 
-#centre { position: absolute; top: calc(14px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 2;
-  min-height: 44px; padding: 0 18px; border: 0; border-radius: 22px; background: #ff6a00; color: #111214; font: 600 15px Barlow, sans-serif; cursor: pointer; }
-:focus-visible { outline: 3px solid #ff8e45; outline-offset: 2px; }
+/* Smoked glass. The gap under it keeps the map's own credits in sight. */
+#panel { position: absolute; z-index: 2; left: 12px; right: 12px; bottom: calc(34px + env(safe-area-inset-bottom)); max-height: calc(100% - 46px); overflow: auto; padding: 22px 20px 20px; border-radius: 34px;
+  background: linear-gradient(160deg, #404344d9, #161819eb); box-shadow: inset 0 1px #ffffff38, inset 0 0 0 1px #ffffff14, 0 18px 40px #0006;
+  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+h1 { font-size: 34px; line-height: 1.12; font-weight: 300; letter-spacing: -.02em; overflow-wrap: anywhere; text-wrap: balance; }
+h1 b { font-weight: 600; }
+#sub { margin-top: 6px; color: #daddd8; font-variant-numeric: tabular-nums; }
+#sub.late { color: #ffa27d; font-weight: 500; }
 
+dl { display: flex; gap: 10px; margin-top: 18px; }
+dl div { flex: 1; padding: 14px 16px 12px; border-radius: 24px; background: #ffffff1c; box-shadow: inset 0 1px #ffffff33; }
+dl .hot { background: linear-gradient(160deg, #e2592b, #c23f17); box-shadow: inset 0 1px #ffffff6b; }
+dt { font-weight: 500; font-size: 15px; }
+dd { margin-top: 10px; font-weight: 300; font-size: 40px; line-height: 1; letter-spacing: -.02em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+small { font-size: 17px; font-weight: 400; letter-spacing: 0; }
 
-@media (min-width: 760px) {
-  #panel { position: absolute; left: 20px; bottom: 40px; width: 340px; z-index: 2; border: 1px solid #2e3034; border-radius: 18px; padding-bottom: 18px; }
+#maps, #centre { min-height: 52px; border: 0; border-radius: 26px; color: #fff; font: 500 16px Urbanist, system-ui, sans-serif; text-decoration: none; cursor: pointer; }
+#maps { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 0 18px; background: #ffffff1c; box-shadow: inset 0 1px #ffffff33; }
+#centre { position: absolute; z-index: 2; top: calc(14px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); padding: 0 22px;
+  background: linear-gradient(160deg, #363939f5, #141616fa); box-shadow: inset 0 1px #ffffff3d, inset 0 0 0 1px #ffffff14, 0 8px 22px #0006; }
+:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+
+@media (min-width: 760px), (orientation: landscape) {
+  #panel { left: 24px; right: auto; width: min(380px, 44vw); }
+  #duke { left: auto; right: -4%; top: 50%; transform: translateY(-50%); width: min(62vw, 120vh, 1000px); }
 }

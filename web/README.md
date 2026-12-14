@@ -30,8 +30,9 @@ The page uses the same key as the app, `GOOGLE_PLACES_KEY`. In console.cloud.goo
 
 **Vercel**
 
-1. At vercel.com/new, import this GitHub repository.
-2. Set Root Directory to `web`, add the environment variable `GOOGLE_PLACES_KEY` with the key above, and deploy.
+1. At vercel.com/new, under "Import Git Repository", pick this repository itself. (Pasting its address clones it into a
+   new repository, which then never gets updates.)
+2. Root Directory may be `web` or empty; both have a `vercel.json` (keep the two in step). Add the environment variable `GOOGLE_PLACES_KEY` with the key above, and deploy.
 3. Copy the page's address, for example `https://helianthus.vercel.app`.
 
 **GitHub**

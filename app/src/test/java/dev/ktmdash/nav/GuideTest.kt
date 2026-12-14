@@ -53,4 +53,19 @@ class GuideTest {
         assertEquals("1.0 km", Guide.distance(996.0))
         assertEquals("12 km", Guide.distance(12_400.0))
     }
+
+    @Test fun aMissedTurnIsSeenByHeadingWithinSeconds() {
+        val g = Guide(route)
+        // Straight on east past the left turn, 8 m a second.
+        val off = (1..10).first { g.update(LatLon(12.0, 77.01 + it * 8 / 108_800.0), course = 90.0).offRoute }
+        assertTrue("$off s", off <= 5)
+    }
+
+    @Test fun theTurnItselfAndAWanderingFixAreNotADetour() {
+        val g = Guide(route)
+        for (m in listOf(-24, -16, -8, 0)) assertFalse(g.update(LatLon(12.0, 77.01 + m / 108_800.0), course = 90.0).offRoute)
+        for (m in 1..6) assertFalse(g.update(LatLon(12.0 + m * 8 / 111_195.0, 77.01 + 12 / 108_800.0), course = 0.0).offRoute)
+        // 30 m off on a wide road, still heading the route's way.
+        for (m in 7..12) assertFalse(g.update(LatLon(12.0 + m * 8 / 111_195.0, 77.01 + 30 / 108_800.0), course = 5.0).offRoute)
+    }
 }

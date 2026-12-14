@@ -1,8 +1,13 @@
 // The link is <page>/#<id>.<key>.<database host>. Browsers never send the part after # to a
 // server, so the key stays with whoever has the link; the position is decrypted here.
 const $ = id => document.getElementById(id);
+// Titles are light, their last word bold, as in the app.
 const show = (title, sub = "", late = false) => {
-  if ($("title").textContent !== title) $("title").textContent = title;
+  if ($("title").textContent !== title) {
+    const cut = title.lastIndexOf(" ") + 1, b = document.createElement("b");
+    b.textContent = title.slice(cut);
+    $("title").replaceChildren(title.slice(0, cut), b);
+  }
   $("sub").textContent = sub;
   $("sub").classList.toggle("late", late);
 };
@@ -54,7 +59,7 @@ const NIGHT = [
 const google_ = () => google_.once ??= new Promise((ok, fail) => {
   if (!window.MAPS_KEY) return fail(new Error("no map key"));
   window.mapsReady = ok;
-  window.gm_authFailure = () => { $("map").textContent = "The map couldn't load. Use the link below."; }; // key refused
+  window.gm_authFailure = () => { $("map").textContent = "The map couldn't load"; }; // key refused
   const s = document.createElement("script");
   s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(window.MAPS_KEY)}&v=quarterly&loading=async&callback=mapsReady`;
   s.onerror = () => fail(new Error("map blocked"));
@@ -62,25 +67,34 @@ const google_ = () => google_.once ??= new Promise((ok, fail) => {
 });
 
 const dot = late => ({ path: google.maps.SymbolPath.CIRCLE, scale: 10, fillOpacity: 1,
-  fillColor: late ? "#71717a" : "#ff6a00", strokeColor: "#f4f4f5", strokeWeight: 4 });
+  fillColor: late ? "#7f877c" : "#d14a1f", strokeColor: "#ffffff", strokeWeight: 5 });
+
+/** Where to centre the map so the rider sits in the part the card doesn't cover. */
+function centred(p) {
+  const box = $("panel").getBoundingClientRect();
+  if (box.width < innerWidth * .7) return { lat: p.lat, lng: p.lon }; // wide screens: the card is off to a side
+  const lat = p.lat - (innerHeight - box.top) / 2 * 360 / (256 * 2 ** (map?.getZoom() ?? 15)) * Math.cos(p.lat * Math.PI / 180);
+  return { lat, lng: p.lon };
+}
 
 async function place(p) {
   const at = { lat: p.lat, lng: p.lon };
   if (!map) {
     // Without the map the panel and the Maps link still work.
-    try { await google_(); } catch { $("map").textContent = "The map couldn't load. Use the link below."; return; }
+    try { await google_(); } catch { $("map").textContent = "The map couldn't load"; return; }
     if (map || !last) return; // a second position was faster, or the share ended meanwhile
     const now = { lat: last.lat, lng: last.lon };
-    map = new google.maps.Map($("map"), { center: now, zoom: 15, styles: NIGHT, backgroundColor: "#16171a",
-      disableDefaultUI: true, zoomControl: true, clickableIcons: false, gestureHandling: "greedy" });
+    map = new google.maps.Map($("map"), { center: centred(last), zoom: 15, styles: NIGHT, backgroundColor: "#16171a",
+      disableDefaultUI: true, zoomControl: true, zoomControlOptions: { position: google.maps.ControlPosition.TOP_RIGHT }, clickableIcons: false, gestureHandling: "greedy" });
     new google.maps.TrafficLayer({ map });
     marker = new google.maps.Marker({ map, position: now, icon: dot(false), title: "Rider" });
     // Looking around stops the following until asked for again.
     map.addListener("dragstart", () => { follow = false; $("centre").hidden = false; });
+    map.addListener("zoom_changed", () => { if (follow && last) map.setCenter(centred(last)); });
     return draw();
   }
   marker.setPosition(at);
-  if (follow) map.panTo(at);
+  if (follow) map.panTo(centred(p));
 }
 
 function draw() {
@@ -95,7 +109,7 @@ function draw() {
   show(late ? `${name} is out of signal` : last.kmh > 3 ? `${name} is riding` : `${name} has stopped`,
     connected ? `${late ? "Last seen" : "Updated"} ${ago(age)}` : `You're offline. Last seen ${ago(age)}`, late || !connected);
   $("facts").hidden = late;
-  $("speed").textContent = `${Math.max(0, Math.round(Number(last.kmh) || 0))} km/h`;
+  $("speed").textContent = Math.max(0, Math.round(Number(last.kmh) || 0));
   $("etaBox").hidden = !last.eta;
   $("eta").textContent = String(last.eta || "").slice(0, 8);
   $("maps").hidden = false;

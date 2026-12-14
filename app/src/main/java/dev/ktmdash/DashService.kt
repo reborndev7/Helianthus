@@ -239,6 +239,30 @@ class DashService : Service() {
     fun onGoogleRouteChanged() {
         googleLine?.cancel(); googleLine = null
         googleGuide = null; googleTurn = null; googlePrev = null
+        offLineAt = 0L
+        if (Live.googleRide.value) loadGoogleLine() // at once, not on the next feed message: a reroute is when it matters
+    }
+
+    private fun loadGoogleLine() {
+        val pts = dev.ktmdash.nav.GoogleNav.routePoints()
+        if (pts.size >= 2) googleLine = scope.launch {
+            // A long route has thousands of points; off the main thread.
+            googleGuide = withContext(Dispatchers.Default) { Guide(Route(pts, emptyList(), 0.0, 0.0)) }
+        }
+    }
+
+    /** Since when the rider is off Google's line by our own reckoning; 0 while on it. */
+    private var offLineAt = 0L
+    private var googleAskedAt = 0L
+
+    /** Google can take long to see a detour. When it stays silent, ask it for a new route ourselves. */
+    private fun watchGoogleLine(off: Boolean) {
+        if (!off || rerouting) { offLineAt = 0L; return }
+        if (offLineAt == 0L) offLineAt = now()
+        if (now() - offLineAt < GOOGLE_NOTICE_MS || now() - googleAskedAt < GOOGLE_ASK_MS) return
+        googleAskedAt = now()
+        banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
+        dev.ktmdash.nav.GoogleNav.reroute()
     }
 
     /** Position along Google's line, only while our own fixes are fresh. */
@@ -272,13 +296,7 @@ class DashService : Service() {
             if (nav != null) setNav(null, null)
             return
         }
-        if (googleGuide == null && googleLine?.isActive != true) {
-            val pts = dev.ktmdash.nav.GoogleNav.routePoints()
-            if (pts.size >= 2) googleLine = scope.launch {
-                // A long route has thousands of points; off the main thread.
-                googleGuide = withContext(Dispatchers.Default) { Guide(Route(pts, emptyList(), 0.0, 0.0)) }
-            }
-        }
+        if (googleGuide == null && googleLine?.isActive != true) loadGoogleLine()
         if (step != googleStep) { googleStep = step; googlePrev = googleTurn; googleTurn = null }
         googleFrame = frame
         googleDeparting = departing
@@ -296,10 +314,13 @@ class DashService : Service() {
     private var navM: Double? = null
     private var navAt = 0L
     private var speedMps = 0.0
+    /** Compass heading, only while riding fast enough for GPS to know it. */
+    private var course: Double? = null
 
     private fun setNav(frame: DashFrame?, toTurnM: Double?, at: Long = now()) {
         nav = frame; navM = toTurnM; navAt = at
         Live.navigating.value = frame != null
+        Live.nav.value = frame
         if (symbolTest == null) show(frame?.let(::guided) ?: idleFrame())
     }
 
@@ -345,7 +366,7 @@ class DashService : Service() {
             val from = Live.here.value ?: lastKnown()
             // Starting from an old position: the first real fixes may reroute at once, without the usual wait.
             if (now() - hereAt > STALE_FIX_MS) lastRouteAt = now() - REROUTE_MS
-            val r = from?.let { withContext(Dispatchers.IO) { router.route(it, to, prefs.twoWheeler, prefs.leftHandRoundabouts, prefs.avoid) } }
+            val r = from?.let { withContext(Dispatchers.IO) { router.route(it, to, prefs.twoWheeler, prefs.leftHandRoundabouts, prefs.avoid, course?.toInt()) } }
             if (dest != to) return@launch // ended meanwhile
             if (r == null) {
                 if (quiet && guide != null) return@launch // keep riding the old route
@@ -370,14 +391,17 @@ class DashService : Service() {
     }
 
     /** [aheadM]: metres ridden since the fix was taken. */
-    private fun follow(here: LatLon, aheadM: Double = 0.0) {
-        if (Live.googleRide.value) googleGuide?.let { it.update(here, aheadM = aheadM); googleFixAt = now(); showGoogle() }
+    private fun follow(here: LatLon, aheadM: Double = 0.0, course: Double? = null) {
+        if (Live.googleRide.value) googleGuide?.let {
+            val off = it.update(here, aheadM = aheadM, course = course).offRoute
+            googleFixAt = now(); showGoogle(); watchGoogleLine(off)
+        }
         val g = guide ?: return
-        val s = g.update(here, aheadM = aheadM)
+        val s = g.update(here, aheadM = aheadM, course = course)
         Live.guide.value = s
         when {
             s.arrived -> { endRoute(); onArrived() }
-            s.offRoute && now() - lastRouteAt > REROUTE_MS -> {
+            s.offRoute && routing?.isActive != true && now() - lastRouteAt > REROUTE_MS -> {
                 banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
                 dest?.let { route(it) }
             }
@@ -515,7 +539,7 @@ class DashService : Service() {
         if (want == gpsOn) return
         val lm = getSystemService(LocationManager::class.java)
         if (want) lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, gpsListener, mainLooper)
-        else { lm.removeUpdates(gpsListener); lastFix = null; Live.speedKmh.value = 0; speedMps = 0.0 }
+        else { lm.removeUpdates(gpsListener); lastFix = null; Live.speedKmh.value = 0; speedMps = 0.0; course = null }
         gpsOn = want
         Live.log(if (want) "gps on" else "gps off")
     }
@@ -541,13 +565,15 @@ class DashService : Service() {
     private val gpsListener = LocationListener { loc ->
         Live.speedKmh.value = (loc.speed * 3.6f).toInt()
         speedMps = loc.speed.toDouble()
+        course = if (loc.hasBearing() && loc.speed > 3f) loc.bearing.toDouble() else null // GPS heading is noise when slow
         val prev = lastFix
         if (loc.accuracy <= 25f && loc.speed > 1.5f) {
             if (prev != null) tripMeters += prev.distanceTo(loc)
             movedAt = now()
             // Sharing alone is not a ride: it may be a bus.
             if (Live.link.value == DashLink.State.CONNECTED || guide != null || Live.googleRide.value)
-                runCatching { rides.add(loc.time, LatLon(loc.latitude, loc.longitude), loc.speed.toDouble()) }.onFailure { Live.log("ride log: $it") }
+                runCatching { rides.add(loc.time, LatLon(loc.latitude, loc.longitude), loc.speed.toDouble(),
+                    loc.altitude.takeIf { loc.hasAltitude() }, loc.bearing.toDouble().takeIf { loc.hasBearing() }) }.onFailure { Live.log("ride log: $it") }
             lastFix = loc
         }
         Live.tripKm.value = (tripMeters / 1000).toInt()
@@ -557,7 +583,7 @@ class DashService : Service() {
         if (loc.accuracy <= 50f) {
             // The fix is already a little old here, and the dash needs a moment to draw.
             val ageMs = ((SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000).coerceIn(0, MAX_AGE_MS) + DRAW_LAG_MS
-            runCatching { follow(here, speedMps * ageMs / 1000) }.onFailure { Live.log("guide error: $it") }
+            runCatching { follow(here, speedMps * ageMs / 1000, course) }.onFailure { Live.log("guide error: $it") }
         }
     }
 
@@ -601,7 +627,7 @@ class DashService : Service() {
         link?.stop()
         runCatching { getSystemService(LocationManager::class.java).removeUpdates(gpsListener) }
         Live.link.value = DashLink.State.IDLE
-        Live.route.value = null; Live.guide.value = null
+        Live.route.value = null; Live.guide.value = null; Live.nav.value = null
         super.onDestroy()
     }
 
@@ -639,7 +665,11 @@ class DashService : Service() {
         const val SHARE_STILL_MS = 30_000L
         const val SHARE_IDLE_MS = 60 * 60_000L
         const val STALE_FIX_MS = 10_000L
-        const val REROUTE_MS = 15_000L
+        /** Least time between two route requests; each one counts against the quota. */
+        const val REROUTE_MS = 6_000L
+        /** How long Google gets to notice a detour before we ask, and the least time between asking. */
+        const val GOOGLE_NOTICE_MS = 5_000L
+        const val GOOGLE_ASK_MS = 30_000L
         const val TRAFFIC_REFRESH_MS = 5 * 60_000L
         /** Without the bike (and no ride), the service stops after this long. */
         const val IDLE_STOP_MS = 3 * 60_000L

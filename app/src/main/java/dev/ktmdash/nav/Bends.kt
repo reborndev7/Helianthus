@@ -35,24 +35,28 @@ object Bends {
     /** Riding round a roundabout is all bends. */
     private const val ROUNDABOUT_M = 120.0
 
+    private fun at(pts: List<LatLon>, along: DoubleArray, m: Double): LatLon {
+        val i = along.binarySearch(m)
+        if (i >= 0) return pts[i]
+        val k = -i - 1
+        if (k <= 0) return pts.first()
+        if (k >= pts.size) return pts.last()
+        val t = (m - along[k - 1]) / (along[k] - along[k - 1])
+        return LatLon(pts[k - 1].lat + t * (pts[k].lat - pts[k - 1].lat), pts[k - 1].lon + t * (pts[k].lon - pts[k - 1].lon))
+    }
+
+    /** Compass heading of the line over the ARM_M that start at [m]. */
+    internal fun heading(pts: List<LatLon>, along: DoubleArray, m: Double): Double {
+        val a = at(pts, along, m); val b = at(pts, along, m + ARM_M)
+        return Math.toDegrees(atan2((b.lon - a.lon) * cos(Math.toRadians(a.lat)), b.lat - a.lat))
+    }
+
+    /** Right is positive, left negative, -180..180. */
+    internal fun change(from: Double, to: Double) = ((to - from) % 360 + 540) % 360 - 180
+
     fun find(pts: List<LatLon>, along: DoubleArray): List<Bend> {
         val total = along.last()
-        fun at(m: Double): LatLon {
-            val i = along.binarySearch(m)
-            if (i >= 0) return pts[i]
-            val k = -i - 1
-            if (k <= 0) return pts.first()
-            if (k >= pts.size) return pts.last()
-            val t = (m - along[k - 1]) / (along[k] - along[k - 1])
-            return LatLon(pts[k - 1].lat + t * (pts[k].lat - pts[k - 1].lat), pts[k - 1].lon + t * (pts[k].lon - pts[k - 1].lon))
-        }
-        /** Compass heading over the ARM_M that start at [m]. */
-        fun heading(m: Double): Double {
-            val a = at(m); val b = at(m + ARM_M)
-            return Math.toDegrees(atan2((b.lon - a.lon) * cos(Math.toRadians(a.lat)), b.lat - a.lat))
-        }
-        /** Right is positive, left negative, -180..180. */
-        fun change(from: Double, to: Double) = ((to - from) % 360 + 540) % 360 - 180
+        fun heading(m: Double) = heading(pts, along, m)
 
         val out = mutableListOf<Bend>()
         // Samples in a row that turn the same way are one bend.
@@ -93,8 +97,14 @@ object Bends {
     /**
      * The bend to show instead of the [next] announced turn for a rider at [pos], if one comes
      * first. "Straight on" where the road bends is no help, so there the bend wins too.
+     * A real turn within SHOW_M always keeps the panel: a road that swings left just before
+     * a right turn must never put a left arrow up.
      */
-    fun before(bends: List<Bend>, pos: Double, next: Turn, prev: Turn?): Bend? = bends
-        .firstOrNull { it.atM > pos + 5 && !isPartOf(it, next) && (prev == null || !isPartOf(it, prev)) }
-        ?.takeIf { it.atM - pos <= SHOW_M && it.atM < next.atM + if (straight(next.icon)) SAME_PLACE_M else 0.0 }
+    fun before(bends: List<Bend>, pos: Double, next: Turn, prev: Turn?): Bend? {
+        val plain = straight(next.icon) || next.icon == TurnIcon.END
+        if (!plain && next.atM - pos <= SHOW_M) return null
+        return bends
+            .firstOrNull { it.atM > pos + 5 && !isPartOf(it, next) && (prev == null || !isPartOf(it, prev)) }
+            ?.takeIf { it.atM - pos <= SHOW_M && it.atM < next.atM + if (straight(next.icon)) SAME_PLACE_M else 0.0 }
+    }
 }

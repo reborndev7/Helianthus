@@ -93,13 +93,19 @@ object NavParse {
     )
     // "Arrive at <place>" is arrival; "Arrive at 16:51" is an ETA.
     private val ARRIVE_AT_PLACE = Regex("""\barrive\s+(?:at|in|on)\s+(?!\d{1,2}\s*[:.]\s*\d{2})""")
+    private val LANDMARK_SIDE = Regex("""\([^)]*\)|\b(?:on|to) (?:the|your) (?:left|right)\b""")
+    private val SIDE = Regex("""\b(?:left|right)\b""")
     private val wordCache = HashMap<String, Regex>()
     private fun String.has(word: String) = wordCache.getOrPut(word) { Regex("""\b${Regex.escape(word)}\b""") }.containsMatchIn(this)
 
     /** Most specific phrases first, so "sharp left" isn't swallowed by "left". */
-    internal fun maneuver(t: String, leftHandTraffic: Boolean = true): TurnIcon? {
+    internal fun maneuver(words: String, leftHandTraffic: Boolean = true): TurnIcon? {
+        // Landmarks have sides of their own: "Turn right at the petrol pump (on the left)" is a right turn.
+        val t = words.replace(LANDMARK_SIDE, " ").takeIf { SIDE.containsMatchIn(it) } ?: words
         if (t.isBlank()) return null
-        val left = t.has("left"); val right = t.has("right")
+        // Both named: the first one is the turn.
+        val side = SIDE.find(t)?.value
+        val left = side == "left"; val right = side == "right"
         fun lr(l: TurnIcon, r: TurnIcon) = if (left) l else r
         return when {
             t.has("roundabout") || t.has("rotary") -> {
@@ -113,13 +119,13 @@ object NavParse {
             (t.has("keep") || t.has("stay")) && (left || right) -> lr(TurnIcon.KEEP_LEFT, TurnIcon.KEEP_RIGHT)
             t.has("merge") -> lr(TurnIcon.ENTER_HIGHWAY_LEFT_LANE, TurnIcon.ENTER_HIGHWAY_RIGHT_LANE)
             (t.has("exit") || t.has("ramp")) && (left || right) -> lr(TurnIcon.LEAVE_HIGHWAY_LEFT_LANE, TurnIcon.LEAVE_HIGHWAY_RIGHT_LANE)
-            ARRIVAL.any { t.contains(it) } || t.has("arrived") || ARRIVE_AT_PLACE.containsMatchIn(t) -> TurnIcon.END
+            ARRIVAL.any { words.contains(it) } || t.has("arrived") || ARRIVE_AT_PLACE.containsMatchIn(t) -> TurnIcon.END
             // Plain "turn left" is a normal 90° turn.
-            t.contains("turn left") || (left && t.has("turn")) -> TurnIcon.QUITE_LEFT
-            t.contains("turn right") || (right && t.has("turn")) -> TurnIcon.QUITE_RIGHT
+            left && t.has("turn") -> TurnIcon.QUITE_LEFT
+            right && t.has("turn") -> TurnIcon.QUITE_RIGHT
             t.has("straight") || t.has("continue") || t.has("head") || t.has("proceed") -> TurnIcon.GO_STRAIGHT
-            left && !right -> TurnIcon.QUITE_LEFT
-            right && !left -> TurnIcon.QUITE_RIGHT
+            left -> TurnIcon.QUITE_LEFT
+            right -> TurnIcon.QUITE_RIGHT
             else -> null
         }
     }

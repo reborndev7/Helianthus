@@ -36,6 +36,10 @@ object Live {
     val routeNote = MutableStateFlow<String?>(null)
     /** Google Navigation is guiding the ride (its own map and voice); [route] stays null then. */
     val googleRide = MutableStateFlow(false)
+    /** The running route before the rider's dash layout is applied: next turn, arrival, distance left. */
+    val nav = MutableStateFlow<DashFrame?>(null)
+    /** Turns still ahead on a Google ride, the next one first; in-app routes carry their own in [route]. */
+    val stepsAhead = MutableStateFlow<List<dev.ktmdash.nav.Step>>(emptyList())
     /** The Navigate map fills the whole screen, title and tab bar hidden. */
     val mapFullscreen = MutableStateFlow(false)
 

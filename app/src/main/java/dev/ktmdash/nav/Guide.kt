@@ -3,6 +3,7 @@ package dev.ktmdash.nav
 import dev.ktmdash.ble.DashFrame
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -34,8 +35,11 @@ class Guide(val route: Route) {
     /** The unannounced bend to show instead of [next], if one comes first. */
     fun bendBefore(next: Turn, prev: Turn?): Bend? = pos?.let { Bends.before(bends, it, next, prev) }
 
-    /** [aheadM]: metres ridden since the fix was taken, so a turn counts down to now and not to a second ago. */
-    fun update(here: LatLon, nowMs: Long = System.currentTimeMillis(), aheadM: Double = 0.0): State {
+    /**
+     * [aheadM]: metres ridden since the fix was taken, so a turn counts down to now and not to a second ago.
+     * [course]: compass heading while moving; a missed turn shows in it long before the distance does.
+     */
+    fun update(here: LatLon, nowMs: Long = System.currentTimeMillis(), aheadM: Double = 0.0, course: Double? = null): State {
         // Looks a window ahead of the last segment, so a road ridden twice doesn't snap to the later pass.
         // Nowhere near that window on the first fix, or after being lost for a while: looks everywhere.
         // Router only returns routes of two or more points, so the loop runs at least once.
@@ -54,9 +58,12 @@ class Guide(val route: Route) {
         if (bestD > OFF_ROUTE_M && (first || misses >= OFF_ROUTE_FIXES)) search(0 until pts.size - 1)
         first = false
         seg = bestSeg
-        misses = if (bestD > OFF_ROUTE_M) misses + 1 else 0
-
         val total = along.last()
+        // Riding another way than the route goes from here: past the turn, or down a side road.
+        val wrongWay = course != null && total - bestAlong > 25 &&
+            abs(Bends.change(course, Bends.heading(pts, along, bestAlong))) > WRONG_WAY_DEG
+        misses = if (bestD > OFF_ROUTE_M || (wrongWay && bestD > WRONG_WAY_M)) misses + 1 else 0
+
         val fixRemaining = (total - bestAlong).coerceAtLeast(0.0)
         bestAlong = (bestAlong + aheadM).coerceAtMost(total)
         pos = bestAlong.takeIf { misses == 0 }
@@ -85,7 +92,10 @@ class Guide(val route: Route) {
     }
 
     companion object {
-        const val OFF_ROUTE_M = 50.0
+        // Tuning knobs, for real rides: lower finds a detour sooner, but GPS between tall buildings wanders.
+        const val OFF_ROUTE_M = 40.0
+        const val WRONG_WAY_M = 18.0
+        const val WRONG_WAY_DEG = 50.0
         const val OFF_ROUTE_FIXES = 3
         const val ARRIVE_M = 30.0
 

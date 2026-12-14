@@ -39,4 +39,12 @@ class NavParseTest {
     @Test fun twelveAmEta() {
         assertEquals("00:05" to null, NavParse.status("12:05 am ETA"))
     }
+
+    @Test fun aLandmarksSideIsNotTheTurn() {
+        assertEquals(TurnIcon.QUITE_RIGHT, NavParse.maneuver("turn right at hp petrol pump (on the left)"))
+        assertEquals(TurnIcon.LIGHT_RIGHT, NavParse.maneuver("slight right after the temple on your left"))
+        assertEquals(TurnIcon.QUITE_LEFT, NavParse.maneuver("turn left at right lane cafe"))
+        assertEquals(TurnIcon.KEEP_LEFT, NavParse.maneuver("keep to the left"))
+        assertEquals(TurnIcon.END, NavParse.maneuver("your destination will be on the right"))
+    }
 }

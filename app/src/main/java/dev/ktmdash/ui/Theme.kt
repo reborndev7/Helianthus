@@ -16,44 +16,44 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import dev.ktmdash.R
 
-/** Colours from the locked canvas. */
+/** Colours from the approved canvas (docs/design/v2). */
 object C {
-    val Bg = Color(0xFF0B0B0C)
-    val Text = Color(0xFFF4F4F5)
-    val Soft = Color(0xFFD4D4D8)
-    val Muted = Color(0xFFA1A1AA)
-    val Faint = Color(0xFF71717A)
-    val Icon = Color(0xFFC9CDD2)
-    val Line = Color(0xFF26282C)
-    val Field = Color(0xFF2E3034)
-    val Orange = Color(0xFFFF6A00)
-    val OrangeLight = Color(0xFFFF8E45)
-    val OrangeDeep = Color(0xFFE85A00)
-    val OrangeText = Color(0xFFFF8A3D)
-    val OnOrange = Color(0xFF111214)
-    val DashBlack = Color(0xFF050506)
-    val Banner = Color(0xFFDDE1E5)
+    /** Behind maps and the camera. */
+    val Bg = Color(0xFF0E0F0F)
+    val Text = Color(0xFFFFFFFF)
+    val Soft = Color(0xFFDADDD8)
+    val Muted = Color(0xFFC9CCC8)
+    val Faint = Color(0xFFB4B8B2)
+    val Orange = Color(0xFFD14A1F)
+    val OrangeTop = Color(0xFFE2592B)
+    val OrangeDeep = Color(0xFFC23F17)
+    /** Routes, recording dot, and anything orange that must read on dark. */
+    val Route = Color(0xFFF0683A)
+    val OrangeText = Color(0xFFFFA27D)
+    val Ink = Color(0xFF0E0F0F)
 }
 
-val Bricolage = FontFamily(Font(R.font.bricolage_bold, FontWeight.Bold), Font(R.font.bricolage_extrabold, FontWeight.ExtraBold))
-val Barlow = FontFamily(
-    Font(R.font.barlow_regular, FontWeight.Normal),
-    Font(R.font.barlow_medium, FontWeight.Medium),
-    Font(R.font.barlow_semibold, FontWeight.SemiBold),
-)
-/** Saira is one variable file; each weight is a setting on it. Used only for dash replicas. */
+/** Each weight of a one-file variable font is a setting on it. */
 @OptIn(ExperimentalTextApi::class)
-val Saira = FontFamily(listOf(FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map { w ->
-    Font(R.font.saira, w, variationSettings = FontVariation.Settings(FontVariation.weight(w.weight)))
+private fun variable(id: Int, vararg weights: FontWeight) = FontFamily(weights.map { w ->
+    Font(id, w, variationSettings = FontVariation.Settings(FontVariation.weight(w.weight)))
 })
 
+val Urbanist = variable(R.font.urbanist, FontWeight.Light, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold)
+/** Used only for dash replicas. */
+val Saira = variable(R.font.saira, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold)
+
 object T {
-    val Title = TextStyle(fontFamily = Bricolage, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, letterSpacing = (-0.24).sp, color = C.Text)
-    val Heading = TextStyle(fontFamily = Bricolage, fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp, color = C.Text)
-    val Label = TextStyle(fontFamily = Barlow, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = C.Muted)
-    val Body = TextStyle(fontFamily = Barlow, fontWeight = FontWeight.Medium, fontSize = 15.sp, color = C.Text)
-    val Sub = TextStyle(fontFamily = Barlow, fontSize = 12.sp, color = C.Muted)
-    val Button = TextStyle(fontFamily = Barlow, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = C.OnOrange)
+    private val base = TextStyle(fontFamily = Urbanist, color = C.Text, fontFeatureSettings = "tnum")
+    /** Screen titles: a light word, then a bold one. */
+    val Title = base.copy(fontWeight = FontWeight.Light, fontSize = 32.sp, letterSpacing = (-.02 * 32).sp)
+    /** The one big line of a screen. */
+    val Hero = base.copy(fontWeight = FontWeight.Light, fontSize = 56.sp, lineHeight = 56.sp, letterSpacing = (-.025 * 56).sp)
+    val Heading = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+    val Label = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+    val Body = base.copy(fontWeight = FontWeight.Medium, fontSize = 17.sp, lineHeight = 21.sp)
+    val Sub = base.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 19.sp, color = C.Soft)
+    val Button = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
 }
 
 /** True when Android's "Remove animations" is on: liquid motion becomes plain fades. */

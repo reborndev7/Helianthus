@@ -14,7 +14,8 @@ data class Ride(val file: File, val startMs: Long, val endMs: Long, val meters: 
 
 /**
  * Ride history, on the phone only. One text file per ride, named by its start time, one line per
- * few metres: time, lat, lon, then the totals so far (metres, seconds moving, top km/h). Totals
+ * few metres: time, lat, lon, the totals so far (metres, seconds moving, top km/h), then speed (km/h),
+ * height and compass course, the last two blank when GPS has none; files from before have only the first six. Totals
  * on every line mean a ride cut short by a flat battery is still complete up to its last line,
  * and a ride can carry on after a fuel stop. Fed moving fixes only.
  */
@@ -25,12 +26,18 @@ class RideLog(private val dir: File) {
     private var meters = 0.0
     private var movingS = 0.0
     private var topKmh = 0.0
+    private var kmh = 0.0
+    private var alt: Double? = null
+    private var course: Double? = null
     private var savedT = 0L
     private var savedM = 0.0
 
-    fun add(timeMs: Long, here: LatLon, mps: Double) {
+    fun add(timeMs: Long, here: LatLon, mps: Double, altM: Double? = null, courseDeg: Double? = null) {
         if (file == null) resume()
-        if (file == null || kotlin.math.abs(timeMs - t) > NEW_RIDE_MS) return begin(timeMs, here, mps)
+        if (file == null || kotlin.math.abs(timeMs - t) > NEW_RIDE_MS) {
+            kmh = mps * 3.6; alt = altM; course = courseDeg
+            return begin(timeMs, here, mps)
+        }
         val s = (timeMs - t) / 1000.0
         if (s <= 0) return
         val m = Guide.meters(at, here)
@@ -39,7 +46,7 @@ class RideLog(private val dir: File) {
         // Slow on average since the last moving fix: that was a stop.
         if (m / s > MOVING_MPS) movingS += s
         topKmh = maxOf(topKmh, mps * 3.6)
-        t = timeMs; at = here
+        t = timeMs; at = here; kmh = mps * 3.6; alt = altM; course = courseDeg
         if (meters - savedM >= SAVE_M || timeMs - savedT >= SAVE_MS) save()
     }
 
@@ -51,7 +58,8 @@ class RideLog(private val dir: File) {
     }
 
     private fun save() {
-        file?.appendText(String.format(Locale.US, "%d,%.6f,%.6f,%.0f,%.0f,%.1f\n", t, at.lat, at.lon, meters, movingS, topKmh))
+        file?.appendText(String.format(Locale.US, "%d,%.6f,%.6f,%.0f,%.0f,%.1f,%.1f,%s,%s\n", t, at.lat, at.lon, meters, movingS, topKmh, kmh,
+            alt?.let { "%.0f".format(Locale.US, it) }.orEmpty(), course?.let { "%.1f".format(Locale.US, it) }.orEmpty()))
         savedT = t; savedM = meters
     }
 
@@ -64,7 +72,8 @@ class RideLog(private val dir: File) {
         file = f; t = l.t; at = l.at; meters = l.meters; movingS = l.movingS; topKmh = l.topKmh; savedT = t; savedM = meters
     }
 
-    private class Line(val t: Long, val at: LatLon, val meters: Double, val movingS: Double, val topKmh: Double)
+    private class Line(val t: Long, val at: LatLon, val meters: Double, val movingS: Double, val topKmh: Double,
+        val kmh: Double? = null, val alt: Double? = null, val course: Double? = null)
 
     companion object {
         /** A stop longer than this ends the ride; the next move starts a new one. */
@@ -81,9 +90,10 @@ class RideLog(private val dir: File) {
 
         private fun parse(s: String): Line? {
             val p = s.split(',')
-            if (p.size != 6) return null
+            if (p.size != 6 && p.size != 9) return null
             return Line(p[0].toLongOrNull() ?: return null, LatLon(p[1].toDoubleOrNull() ?: return null, p[2].toDoubleOrNull() ?: return null),
-                p[3].toDoubleOrNull() ?: return null, p[4].toDoubleOrNull() ?: return null, p[5].toDoubleOrNull() ?: return null)
+                p[3].toDoubleOrNull() ?: return null, p[4].toDoubleOrNull() ?: return null, p[5].toDoubleOrNull() ?: return null,
+                p.getOrNull(6)?.toDoubleOrNull(), p.getOrNull(7)?.toDoubleOrNull(), p.getOrNull(8)?.toDoubleOrNull())
         }
 
         /** The last whole line, without reading the ride before it. */
@@ -103,6 +113,9 @@ class RideLog(private val dir: File) {
 
         /** The line ridden, for the map. */
         fun points(ride: Ride): List<LatLon> = ride.file.useLines { ls -> ls.mapNotNull { parse(it)?.at }.toList() }
+
+        /** Every logged fix, for [RideStats]. */
+        fun fixes(ride: Ride): List<Fix> = ride.file.useLines { ls -> ls.mapNotNull { s -> parse(s)?.let { Fix(it.t, it.at, it.kmh, it.alt, it.course) } }.toList() }
 
         fun dir(ctx: android.content.Context) = File(ctx.filesDir, "rides")
     }

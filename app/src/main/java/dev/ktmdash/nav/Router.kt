@@ -31,10 +31,11 @@ class Router(
     /** Roads the rider wants to stay off. The router may still use one when there is no other way. */
     data class Avoid(val tolls: Boolean = false, val highways: Boolean = false, val ferries: Boolean = false)
 
-    fun route(from: LatLon, to: LatLon, twoWheeler: Boolean, leftHandTraffic: Boolean, avoid: Avoid = Avoid()): Route? {
+    /** [heading]: compass course of a moving rider, so a new route carries on ahead instead of asking for a U-turn. */
+    fun route(from: LatLon, to: LatLon, twoWheeler: Boolean, leftHandTraffic: Boolean, avoid: Avoid = Avoid(), heading: Int? = null): Route? {
         val providers = listOfNotNull(
-            if (googleKey.isNotBlank()) GOOGLE to { google(from, to, twoWheeler, avoid) } else null,
-            VALHALLA to { valhalla(from, to, twoWheeler, avoid) },
+            if (googleKey.isNotBlank()) GOOGLE to { google(from, to, twoWheeler, avoid, heading) } else null,
+            VALHALLA to { valhalla(from, to, twoWheeler, avoid, heading) },
             OSRM to { osrm(from, to) },
         )
         for ((name, call) in providers) {
@@ -60,11 +61,14 @@ class Router(
         return null
     }
 
-    private fun google(from: LatLon, to: LatLon, twoWheeler: Boolean, avoid: Avoid): Response {
+    private fun google(from: LatLon, to: LatLon, twoWheeler: Boolean, avoid: Avoid, heading: Int?): Response {
         fun wp(p: LatLon) = JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", p.lat).put("longitude", p.lon)))
-        val body = JSONObject().put("origin", wp(from)).put("destination", wp(to))
+        val origin = wp(from).apply { heading?.let { getJSONObject("location").put("heading", it) } }
+        val body = JSONObject().put("origin", origin).put("destination", wp(to))
             .put("travelMode", if (twoWheeler) "TWO_WHEELER" else "DRIVE").put("languageCode", "en-IN").put("units", "METRIC")
             .put("routingPreference", "TRAFFIC_AWARE")
+            // The overview line cuts corners: false bends, and a rider on the road looks off it.
+            .put("polylineQuality", "HIGH_QUALITY")
             .put("routeModifiers", JSONObject().put("avoidTolls", avoid.tolls).put("avoidHighways", avoid.highways).put("avoidFerries", avoid.ferries))
         return http(Request(
             "https://routes.googleapis.com/directions/v2:computeRoutes",
@@ -77,12 +81,12 @@ class Router(
         ))
     }
 
-    private fun valhalla(from: LatLon, to: LatLon, twoWheeler: Boolean, avoid: Avoid): Response {
+    private fun valhalla(from: LatLon, to: LatLon, twoWheeler: Boolean, avoid: Avoid, heading: Int?): Response {
         val costing = if (twoWheeler) "motorcycle" else "auto"
         // Valhalla weighs roads 0 (avoid) to 1 (prefer); 0.5 is its default.
         fun w(off: Boolean) = if (off) 0.0 else 0.5
         val body = JSONObject()
-            .put("locations", JSONArray().put(JSONObject().put("lat", from.lat).put("lon", from.lon)).put(JSONObject().put("lat", to.lat).put("lon", to.lon)))
+            .put("locations", JSONArray().put(JSONObject().put("lat", from.lat).put("lon", from.lon).apply { heading?.let { put("heading", it) } }).put(JSONObject().put("lat", to.lat).put("lon", to.lon)))
             .put("costing", costing)
             .put("costing_options", JSONObject().put(costing, JSONObject()
                 .put("use_tolls", w(avoid.tolls)).put("use_highways", w(avoid.highways)).put("use_ferry", w(avoid.ferries))))
@@ -208,9 +212,13 @@ class Router(
                     val man = ni?.optString("maneuver").orEmpty()
                     val ll = s.getJSONObject("startLocation").getJSONObject("latLng")
                     from = nearest(points, LatLon(ll.getDouble("latitude"), ll.getDouble("longitude")), from)
+                    // The words say more ("keep", "3rd exit"), but on left or right Google's own code decides.
+                    val said = NavParse.maneuver(words.lowercase(), lh)
+                    val coded = NavParse.maneuver(man.lowercase().replace('_', ' '), lh)
+                    fun opposite(a: TurnIcon?, b: TurnIcon?) = a != null && b != null &&
+                        setOf(NavParse.side(a), NavParse.side(b)) == setOf("left", "right")
                     val icon = if (man == "DEPART") TurnIcon.START
-                    else NavParse.maneuver(words.lowercase(), lh)
-                        ?: NavParse.maneuver(man.lowercase().replace('_', ' '), lh) ?: TurnIcon.GO_STRAIGHT
+                    else (if (opposite(said, coded)) coded else said ?: coded) ?: TurnIcon.GO_STRAIGHT
                     val road = ROAD.find(words)?.groupValues?.get(1).orEmpty()
                     steps += Step(icon, words, road, s.optDouble("distanceMeters", 0.0), from)
                 }

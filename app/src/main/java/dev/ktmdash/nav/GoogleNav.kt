@@ -75,6 +75,7 @@ object GoogleNav {
             Handler(Looper.getMainLooper()).postDelayed({
                 if (!answered) { answered = true; nav.clearDestinations(); settled = false; giveUp("no route answer in ${NAVIGATOR_WAIT_MS / 1000} s") }
             }, NAVIGATOR_WAIT_MS)
+            again = { nav.setDestination(wp, opts) }
             nav.setDestination(wp, opts).setOnResultListener { status ->
                 if (answered) return@setOnResultListener
                 answered = true
@@ -99,6 +100,26 @@ object GoogleNav {
                 }
             }
         }
+    }
+
+    /** Asks for the ride's route once more; null when no ride runs. */
+    private var again: (() -> com.google.android.libraries.navigation.ListenableResultFuture<Navigator.RouteStatus>)? = null
+
+    /**
+     * The rider left the line and Google hasn't noticed: ask for a fresh route from here.
+     * Only with internet, so a failed request can't cost the rider the route they have.
+     */
+    fun reroute() {
+        val ask = again ?: return
+        val cm = navigatorApp?.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) return
+        Live.log("off the line, asking google for a new route")
+        runCatching {
+            ask().setOnResultListener { status ->
+                Live.log("google reroute: $status")
+                if (status == Navigator.RouteStatus.OK && Live.googleRide.value) navigator?.startGuidance()
+            }
+        }.onFailure { Live.log("google reroute: $it") }
     }
 
     /** Spoken directions on or off (helmet or speaker); takes effect at once and is kept for the next ride. */
@@ -130,12 +151,14 @@ object GoogleNav {
 
     /** End the ride: guidance, the route on the map, the dash feed. Safe when nothing runs. */
     fun stop() {
+        again = null
         navigator?.run {
             runCatching { unregisterServiceForNavUpdates() }
             stopGuidance()
             clearDestinations()
         }
         Live.googleRide.value = false
+        Live.stepsAhead.value = emptyList()
         DashService.instance?.onGoogleNav(null, rerouting = false)
         helmetWatch?.let { w -> navigatorApp?.getSystemService(android.media.AudioManager::class.java)?.unregisterAudioDeviceCallback(w) }
         helmetWatch = null
@@ -194,6 +217,10 @@ object GoogleNav {
                     GoogleTurns.frame(it.maneuver, it.roundaboutTurnNumber, it.simpleRoadName ?: it.fullRoadName, it.fullInstructionText,
                         toStep, info.timeToDestinationSeconds, info.distanceToDestinationMeters,
                         nextManeuver = next?.maneuver, nextExit = next?.roundaboutTurnNumber, nextGapM = next?.distanceFromPrevStepMeters)
+                }
+                Live.stepsAhead.value = if (info.navState == NavState.STOPPED) emptyList() else steps.drop(i).mapIndexed { k, s ->
+                    Step(GoogleTurns.icon(s.maneuver, s.roundaboutTurnNumber), s.fullInstructionText.orEmpty(), s.simpleRoadName ?: s.fullRoadName.orEmpty(),
+                        (if (k == 0) toStep else s.distanceFromPrevStepMeters)?.toDouble() ?: 0.0, 0)
                 }
                 // Guidance ended outside the app (Google's own notification, a missed arrival): end the ride here too.
                 if (info.navState == NavState.STOPPED) { if (Live.googleRide.value) stop() }

@@ -94,4 +94,13 @@ class BendsTest {
         assertNull(NavParse.chain(TurnIcon.QUITE_LEFT, TurnIcon.QUITE_RIGHT, 400.0))
         assertNull(NavParse.chain(TurnIcon.GO_STRAIGHT, TurnIcon.QUITE_RIGHT, 80.0))
     }
+
+    @Test fun aLeftBendNeverHidesANearRightTurn() {
+        // The road swings left at 520 m, 60 m before the announced right turn at 580 m.
+        val g = ride(start, Step(TurnIcon.QUITE_RIGHT, "Turn right onto MG Road", "MG Road", 600.0, 4), end)
+        g.update(p(0.0, 390.0))
+        val s = g.update(p(-60.0, 440.0))
+        assertEquals(TurnIcon.QUITE_RIGHT, s.frame.icon)
+        assertEquals("MG Road", s.frame.road)
+    }
 }
