@@ -29,7 +29,10 @@ import dev.ktmdash.nav.LatLon
 import dev.ktmdash.nav.Route
 import dev.ktmdash.nav.Router
 import dev.ktmdash.nav.Turn
+import dev.ktmdash.ride.LiveShare
+import dev.ktmdash.ride.RideLog
 import dev.ktmdash.search.Navigate
+import org.json.JSONObject
 import kotlinx.coroutines.withContext
 import dev.ktmdash.ble.BccuProtocol.TurnIcon
 import dev.ktmdash.ble.DashFrame
@@ -68,6 +71,36 @@ class DashService : Service() {
     private var song: Pair<String?, String?>? = null
     private var lastFix: Location? = null
     private var tripMeters = 0.0
+    private var wasLinked = false
+    private val rides by lazy { RideLog(RideLog.dir(this)) }
+
+    /** A dropout mid-ride saves a spot too; the next one, at the real stop, replaces it. */
+    private fun saveParked() {
+        val p = Live.here.value
+        if (p == null || now() - hereAt > PARKED_FIX_MS) { Live.log("bike off, no recent GPS: parking spot not saved"); return }
+        prefs.parked = Prefs.Parked(p.lat, p.lon, now())
+    }
+
+    // ---- live location sharing ----
+
+    private var shareJob: Job? = null
+    private var shareTriedAt = 0L
+    private var sharedFixAt = 0L
+    private var movedAt = now()
+
+    private fun shareTick() {
+        val s = LiveShare.session.value ?: return
+        // Forgotten after the ride: stop by itself.
+        if (now() - maxOf(movedAt, s.startedMs) > SHARE_IDLE_MS) { Live.log("sharing: an hour without moving"); LiveShare.stop(this); return }
+        val here = Live.here.value ?: return
+        val every = if (now() - movedAt < 60_000) SHARE_MOVING_MS else SHARE_STILL_MS
+        if (hereAt <= maxOf(sharedFixAt, s.startedMs) || now() - shareTriedAt < every || shareJob?.isActive == true) return
+        shareTriedAt = now()
+        val fix = hereAt
+        val position = JSONObject().put("t", fix).put("lat", here.lat).put("lon", here.lon).put("kmh", Live.speedKmh.value)
+            .put("name", prefs.name).apply { nav?.eta?.ifBlank { null }?.let { put("eta", it) } }
+        shareJob = scope.launch { if (withContext(Dispatchers.IO) { LiveShare.send(s, position) }) sharedFixAt = fix }
+    }
 
     /** A ringing or live call, with the dialer's own Answer / Decline (or Hang up) intents. */
     data class Call(val name: String, val answer: PendingIntent?, val end: PendingIntent?)
@@ -78,6 +111,7 @@ class DashService : Service() {
         // Off means off: Android restarting a killed service (START_STICKY) lands here too.
         if (!promote() || !prefs.enabled) { stopSelf(); return }
         instance = this
+        LiveShare.restore(this)
         startLink()
 
         pendingCall?.let { pendingCall = null; onCall(it) }
@@ -97,6 +131,7 @@ class DashService : Service() {
                     stopSelf(); return@launch
                 }
                 updateGps()
+                shareTick()
                 if (bannerUntil != 0L && now() > bannerUntil) { bannerUntil = 0L; link?.banner("") }
                 // Every 15 s: a listener Android unbound gets asked back, or calls and music stay blank.
                 if (tick % 15 == 0L && !DashNotificationListener.connected && DashNotificationListener.granted(this@DashService))
@@ -127,6 +162,7 @@ class DashService : Service() {
             ACTION_CONNECT -> { startLink(); intent.getStringExtra(EXTRA_ADDRESS)?.let { link?.connectTo(it) } }
             ACTION_SYMBOL_TEST -> runSymbolTest()
             ACTION_OFF -> setEnabled(this, false)
+            ACTION_SHARE_END -> LiveShare.stop(this)
             ACTION_ROUTE_START -> route(LatLon(intent.getDoubleExtra(EXTRA_LAT, 0.0), intent.getDoubleExtra(EXTRA_LON, 0.0)))
             ACTION_ROUTE_END -> endRoute()
         }
@@ -143,6 +179,9 @@ class DashService : Service() {
             l.state.collect {
                 Live.link.value = it
                 Live.log("link ${it.name.lowercase()}")
+                // The dash goes off with the ignition: this is where the bike stands.
+                if (wasLinked && it != DashLink.State.CONNECTED) saveParked()
+                wasLinked = it == DashLink.State.CONNECTED
                 if (it == DashLink.State.CONNECTED) {
                     linkedAt = now(); Live.frame.value.let { f -> l.show(f) }
                     // A name saved for another device (a test dash, an earlier bike) doesn't carry over.
@@ -463,15 +502,16 @@ class DashService : Service() {
      * Not an attempt to connect: a bike that never answers must not keep the phone busy forever.
      */
     private fun busy() = Live.link.value == DashLink.State.CONNECTED || Live.link.value == DashLink.State.SCANNING || guide != null || routing?.isActive == true ||
-        Live.googleRide.value || symbolTest?.isActive == true || call != null
+        Live.googleRide.value || LiveShare.session.value != null || symbolTest?.isActive == true || call != null
 
     /**
-     * GPS only while it is used: speed and trip on a linked dash, or an in-app route.
-     * Off otherwise, the biggest battery cost there is. Google rides bring their own.
+     * GPS only while it is used: a linked dash, a ride, or a shared location. Off otherwise,
+     * the biggest battery cost there is.
      */
     @Suppress("MissingPermission") // gpsAllowed implies the permission
     private fun updateGps() {
-        val want = gpsAllowed && (Live.link.value == DashLink.State.CONNECTED || guide != null || routing?.isActive == true)
+        val want = gpsAllowed && (Live.link.value == DashLink.State.CONNECTED || guide != null || routing?.isActive == true ||
+            Live.googleRide.value || LiveShare.session.value != null)
         if (want == gpsOn) return
         val lm = getSystemService(LocationManager::class.java)
         if (want) lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, gpsListener, mainLooper)
@@ -504,6 +544,10 @@ class DashService : Service() {
         val prev = lastFix
         if (loc.accuracy <= 25f && loc.speed > 1.5f) {
             if (prev != null) tripMeters += prev.distanceTo(loc)
+            movedAt = now()
+            // Sharing alone is not a ride: it may be a bus.
+            if (Live.link.value == DashLink.State.CONNECTED || guide != null || Live.googleRide.value)
+                runCatching { rides.add(loc.time, LatLon(loc.latitude, loc.longitude), loc.speed.toDouble()) }.onFailure { Live.log("ride log: $it") }
             lastFix = loc
         }
         Live.tripKm.value = (tripMeters / 1000).toInt()
@@ -538,10 +582,12 @@ class DashService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText("Keeping your dash linked")
+            .setContentText(if (LiveShare.session.value != null) "Sharing your live location" else "Keeping your dash linked")
             .setSmallIcon(R.drawable.ic_notify)
             .addAction(Notification.Action.Builder(null, "Turn off",
                 PendingIntent.getService(this, 1, Intent(this, DashService::class.java).setAction(ACTION_OFF), PendingIntent.FLAG_IMMUTABLE)).build())
+            .apply { if (LiveShare.session.value != null) addAction(Notification.Action.Builder(null, "Stop sharing",
+                PendingIntent.getService(this@DashService, 2, Intent(this@DashService, DashService::class.java).setAction(ACTION_SHARE_END), PendingIntent.FLAG_IMMUTABLE)).build()) }
             .setContentIntent(open)
             .setOngoing(true)
             .build()
@@ -576,6 +622,7 @@ class DashService : Service() {
         const val ACTION_CONNECT = "dev.ktmdash.CONNECT"
         const val EXTRA_ADDRESS = "address"
         const val ACTION_SYMBOL_TEST = "dev.ktmdash.SYMBOL_TEST"
+        const val ACTION_SHARE_END = "dev.ktmdash.SHARE_END"
         const val ACTION_OFF = "dev.ktmdash.OFF"
         const val ACTION_ROUTE_START = "dev.ktmdash.ROUTE_START"
         const val ACTION_ROUTE_END = "dev.ktmdash.ROUTE_END"
@@ -587,6 +634,10 @@ class DashService : Service() {
         const val GOOGLE_LAG_MS = 1_000L
         /** Never count down further than this on an old position (a tunnel, GPS lost). */
         const val MAX_AGE_MS = 3_000L
+        const val PARKED_FIX_MS = 2 * 60_000L
+        const val SHARE_MOVING_MS = 10_000L
+        const val SHARE_STILL_MS = 30_000L
+        const val SHARE_IDLE_MS = 60 * 60_000L
         const val STALE_FIX_MS = 10_000L
         const val REROUTE_MS = 15_000L
         const val TRAFFIC_REFRESH_MS = 5 * 60_000L
@@ -629,6 +680,7 @@ class DashService : Service() {
             if (on) return start(ctx, ACTION_RELOAD)
             // Off means everything: Google's guidance runs its own GPS and voice, so it ends too.
             dev.ktmdash.nav.GoogleNav.stop()
+            LiveShare.stop(ctx)
             ctx.stopService(Intent(ctx, DashService::class.java))
         }
     }

@@ -174,7 +174,14 @@ fun HomeScreen(petals: Backdrop, go: (Tab) -> Unit, open: (Sub) -> Unit) {
 
         OrangeButton("Where to?", leading = { Ico(Icons.Search, C.OnOrange, 22.dp) }) { go(Tab.Navigate) }
         GlassColumn(petals) {
-            GlassRow("Vlog recorder", "Helmet mic, stabilizer, ultra-wide", last = true, onClick = { open(Sub.Vlog) }) { Chevron() }
+            GlassRow("Vlog recorder", "Helmet mic, stabilizer, photos", onClick = { open(Sub.Vlog) }) { Chevron() }
+            val sharing by dev.ktmdash.ride.LiveShare.session.collectAsState()
+            GlassRow("Share live location", if (sharing != null) "On. Tap to send the link again or stop" else "Family follows your ride on a map",
+                onClick = { open(Sub.Share) }) { if (sharing != null) Text("On", style = T.Body.copy(color = C.OrangeText)) else Chevron() }
+            // The bike is right here while it is linked.
+            val parked = remember(tick, link) { prefs.parked }.takeIf { link != DashLink.State.CONNECTED }
+            GlassRow("Rides", "Route, distance, time and speed", last = parked == null, onClick = { open(Sub.Rides) }) { Chevron() }
+            parked?.let { GlassRow("Where I parked", ago(it.atMs), last = true, onClick = { open(Sub.Parked) }) { Chevron() } }
         }
 
         if (!listening || !bluetooth) GlassColumn(petals) {

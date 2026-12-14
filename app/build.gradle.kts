@@ -28,6 +28,9 @@ android {
         buildConfigField("String", "GOOGLE_PLACES_KEY", "\"${local.getProperty("GOOGLE_PLACES_KEY", "")}\"")
         // Maps SDK for Android reads its key from the manifest.
         manifestPlaceholders["mapsKey"] = local.getProperty("GOOGLE_PLACES_KEY", "")
+        // Live location sharing: the rider's Firebase Realtime Database and the page in web/. Blank hides nothing, it says so.
+        buildConfigField("String", "FIREBASE_DB_URL", "\"${local.getProperty("FIREBASE_DB_URL", "")}\"")
+        buildConfigField("String", "SHARE_PAGE_URL", "\"${local.getProperty("SHARE_PAGE_URL", "")}\"")
         buildConfigField("String", "GEOAPIFY_KEY", "\"${local.getProperty("GEOAPIFY_KEY", "")}\"")
     }
 

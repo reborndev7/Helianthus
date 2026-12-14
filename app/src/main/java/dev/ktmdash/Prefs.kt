@@ -164,6 +164,18 @@ class Prefs(ctx: Context) {
         get() = decode(sp.getString("work", null))
         set(v) = sp.edit().putString("work", v?.let(::encode)).apply()
 
+    /** Where the dash was last linked, which is where the bike was switched off. */
+    data class Parked(val lat: Double, val lon: Double, val atMs: Long)
+    var parked: Parked?
+        get() = sp.getString("parked", null)?.split(',')?.takeIf { it.size == 3 }?.let {
+            Parked(it[0].toDoubleOrNull() ?: return null, it[1].toDoubleOrNull() ?: return null, it[2].toLongOrNull() ?: return null) }
+        set(v) = sp.edit().putString("parked", v?.run { "$lat,$lon,$atMs" }).apply()
+
+    /** A live location share in progress ([dev.ktmdash.ride.LiveShare.Session]), so it survives a restart. */
+    var share: String?
+        get() = sp.getString("share", null)
+        set(v) = sp.edit().putString("share", v).apply()
+
     private fun encode(p: Place) = listOf(p.name, p.address, p.googleId.orEmpty(), p.lat?.toString().orEmpty(), p.lon?.toString().orEmpty())
         .joinToString("\u001f")
 

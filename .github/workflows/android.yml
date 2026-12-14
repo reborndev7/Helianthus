@@ -42,7 +42,9 @@ jobs:
         env:
           GOOGLE_PLACES_KEY: ${{ secrets.GOOGLE_PLACES_KEY }}
           GEOAPIFY_KEY: ${{ secrets.GEOAPIFY_KEY }}
-        run: printf 'GOOGLE_PLACES_KEY=%s\nGEOAPIFY_KEY=%s\n' "$GOOGLE_PLACES_KEY" "$GEOAPIFY_KEY" > local.properties
+          FIREBASE_DB_URL: ${{ secrets.FIREBASE_DB_URL }}
+          SHARE_PAGE_URL: ${{ secrets.SHARE_PAGE_URL }}
+        run: printf 'GOOGLE_PLACES_KEY=%s\nGEOAPIFY_KEY=%s\nFIREBASE_DB_URL=%s\nSHARE_PAGE_URL=%s\n' "$GOOGLE_PLACES_KEY" "$GEOAPIFY_KEY" "$FIREBASE_DB_URL" "$SHARE_PAGE_URL" > local.properties
 
       - name: Test and build signed APK
         env:

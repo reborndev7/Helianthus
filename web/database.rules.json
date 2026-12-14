@@ -1,0 +1,15 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "live": {
+      "$id": {
+        ".write": "$id.length == 22 && newData.child('w').isString() && (!data.exists() || data.child('w').val() == newData.child('w').val())",
+        ".validate": "newData.hasChildren(['w', 'd'])",
+        "w": { ".validate": "newData.isString() && newData.val().length == 22" },
+        "d": { ".read": true, ".validate": "newData.isString() && newData.val().length < 1000" },
+        "$other": { ".validate": false }
+      }
+    }
+  }
+}

@@ -124,7 +124,8 @@ enum class Tab(val title: String, val label: String) {
 }
 
 /** Sub-screens opened from a tab; Back returns to the tab. */
-enum class Sub(val title: String) { Pairing("Bike & pairing"), Layout("Dash layout"), Licences("Open-source licences"), Vlog("Vlog recorder") }
+enum class Sub(val title: String) { Pairing("Bike & pairing"), Layout("Dash layout"), Licences("Open-source licences"), Vlog("Vlog recorder"),
+    Rides("Rides"), Parked("Where I parked"), Share("Share live location") }
 
 @Composable
 fun App() {
@@ -163,6 +164,9 @@ fun App() {
                         Sub.Layout -> LayoutScreen(petals)
                         Sub.Licences -> LicencesScreen(petals)
                         Sub.Vlog -> dev.ktmdash.vlog.VlogScreen()
+                        Sub.Rides -> dev.ktmdash.ui.screens.RidesScreen(petals)
+                        Sub.Parked -> dev.ktmdash.ui.screens.ParkedScreen(petals)
+                        Sub.Share -> dev.ktmdash.ui.screens.ShareScreen(petals)
                         null -> when (t) {
                             Tab.Home -> HomeScreen(petals, go, open)
                             Tab.Navigate -> NavigateScreen(petals)

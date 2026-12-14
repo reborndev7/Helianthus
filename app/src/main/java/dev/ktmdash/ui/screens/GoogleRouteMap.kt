@@ -41,6 +41,7 @@ import dev.ktmdash.nav.Route
 @Composable
 internal fun GoogleRouteMap(
     route: Route?, rider: LatLon?, pin: LatLon?, follow: Boolean, recenter: Int, modifier: Modifier,
+    panels: Boolean = true,
     onLongPress: (LatLon) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -97,7 +98,9 @@ internal fun GoogleRouteMap(
             .width(14f).jointType(JointType.ROUND).startCap(RoundCap()).endCap(RoundCap()).zIndex(1f))
         // Padding keeps the route clear of the search on top and the panel below.
         if (!follow && pts.size >= 2) {
-            m.setPadding(80, 260, 80, 620)
+            // Fitting a route into a map not laid out yet throws.
+            while (view.width == 0 || view.height == 0) kotlinx.coroutines.delay(50)
+            if (panels) m.setPadding(80, 260, 80, 620) else m.setPadding(80, 80, 80, 80)
             m.animateCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.builder().apply { pts.forEach(::include) }.build(), 0))
         }
     }

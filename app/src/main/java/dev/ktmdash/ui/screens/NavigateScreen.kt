@@ -386,7 +386,7 @@ private fun RoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, l
 }
 
 @Composable
-private fun SmallButton(text: String, modifier: Modifier, onClick: () -> Unit) {
+internal fun SmallButton(text: String, modifier: Modifier, onClick: () -> Unit) {
     Box(
         modifier.heightIn(min = 44.dp).liquidPress(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -457,12 +457,12 @@ private fun Directions(petals: Backdrop, ride: Route, s: Guide.State?, max: Dp) 
     }
 }
 
-private fun minutes(s: Double): String {
+internal fun minutes(s: Double): String {
     val m = (s / 60).toInt().coerceAtLeast(1)
     return if (m < 60) "$m min" else "${m / 60} h ${m % 60} min"
 }
 
-private fun lastKnown(ctx: Context): LatLon? {
+internal fun lastKnown(ctx: Context): LatLon? {
     if (ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
     return runCatching {
         val lm = ctx.getSystemService(android.location.LocationManager::class.java)
@@ -478,12 +478,14 @@ private const val MAP_STYLE = "https://tiles.openfreemap.org/styles/dark"
  * dropped or chosen place as an orange pin. Long-press reports where.
  */
 @Composable
-private fun RouteMap(
+internal fun RouteMap(
     route: Route?, rider: LatLon?, pin: LatLon?, follow: Boolean, recenter: Int, modifier: Modifier,
+    /** Search and panels cover part of the map: fit routes into what is left. */
+    panels: Boolean = true,
     onLongPress: (LatLon) -> Unit,
 ) {
     // Constant per build, so the branch never flips between compositions.
-    if (BuildConfig.GOOGLE_PLACES_KEY.isNotBlank()) return GoogleRouteMap(route, rider, pin, follow, recenter, modifier, onLongPress)
+    if (BuildConfig.GOOGLE_PLACES_KEY.isNotBlank()) return GoogleRouteMap(route, rider, pin, follow, recenter, modifier, panels, onLongPress)
     val ctx = LocalContext.current
     val longPress by rememberUpdatedState(onLongPress)
     val view = remember {
@@ -548,7 +550,7 @@ private fun RouteMap(
         (s.getSource("route") as? GeoJsonSource)?.setGeoJson(LineString.fromLngLats(pts.map { Point.fromLngLat(it.lon, it.lat) }))
         // Padding keeps the route clear of the search on top and the panel below.
         if (!follow && pts.size >= 2) map?.easeCamera(CameraUpdateFactory.newLatLngBounds(
-            LatLngBounds.Builder().includes(pts.map { LatLng(it.lat, it.lon) }).build(), 80, 260, 80, 620))
+            LatLngBounds.Builder().includes(pts.map { LatLng(it.lat, it.lon) }).build(), 80, if (panels) 260 else 80, 80, if (panels) 620 else 80))
     }
     LaunchedEffect(style, pin) {
         val s = style ?: return@LaunchedEffect
