@@ -124,6 +124,21 @@ object NavParse {
         }
     }
 
+    /** "left", "right" or "exit 2"; null for anything that isn't a turn. */
+    internal fun side(i: TurnIcon): String? = when {
+        i.name.startsWith("RAB_SECT_") -> label(i).lowercase()
+        "LEFT" in i.name -> "left"
+        "RIGHT" in i.name -> "right"
+        else -> null
+    }
+
+    /** Two turns close together, told at once for the Info slot: "Left then right". Null when [gapM] gives time for each. */
+    fun chain(first: TurnIcon, then: TurnIcon, gapM: Double): String? {
+        if (gapM > CHAIN_M) return null
+        return "${side(first) ?: return null} then ${side(then) ?: return null}".replaceFirstChar { it.uppercase() }
+    }
+    private const val CHAIN_M = 150.0
+
     /** Short words for a turn, for the Info slot (16 characters) and the phone preview. */
     fun label(i: TurnIcon): String = when {
         i.name.startsWith("RAB_SECT_") -> "Exit ${i.name.removePrefix("RAB_SECT_").substringBefore('_')}"

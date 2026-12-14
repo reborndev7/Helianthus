@@ -85,7 +85,7 @@ object GoogleNav {
                         voice(app, dev.ktmdash.Prefs(app).rideVoice)
                         watchHelmet(app)
                         nav.startGuidance()
-                        nav.registerServiceForNavUpdates(app.packageName, Updates::class.java.name, 1)
+                        nav.registerServiceForNavUpdates(app.packageName, Updates::class.java.name, 2) // two steps ahead: "left then right" works from the start too
                         Live.routeNote.value = null
                         Live.googleRide.value = true
                         DashService.start(app, DashService.ACTION_RELOAD)
@@ -149,11 +149,15 @@ object GoogleNav {
         }, 5_000)
     }
 
+    /** The line of the route being ridden, for the bends Google doesn't announce. */
+    fun routePoints(): List<LatLon> = navigator?.routeSegments.orEmpty().flatMap { it.latLngs }.map { LatLon(it.latitude, it.longitude) }
+
     private fun withNavigator(act: Activity, onError: (String) -> Unit, then: (Navigator) -> Unit) {
         navigator?.let { return then(it) }
         NavigationApi.getNavigator(act, object : NavigationApi.NavigatorListener {
             override fun onNavigatorReady(n: Navigator) {
                 navigator = n
+                n.addRouteChangedListener { DashService.instance?.onGoogleRouteChanged() }
                 n.addArrivalListener { e ->
                     if (!e.isFinalDestination) return@addArrivalListener
                     stop()
@@ -178,14 +182,23 @@ object GoogleNav {
         private val messenger = Messenger(Handler(Looper.getMainLooper()) { msg ->
             if (msg.what == TurnByTurnManager.MSG_NAV_INFO) runCatching {
                 val info = tbt.readNavInfoFromBundle(msg.data)
-                val step = info.currentStep
+                // Google holds the "head north" step until it is sure the rider has left. The first
+                // real turn is more use on the dash, so it shows from the start.
+                val steps = listOfNotNull(info.currentStep) + info.remainingSteps.orEmpty().filter { it.stepNumber != info.currentStep?.stepNumber }
+                val i = GoogleTurns.shownStep(steps.map { it.maneuver })
+                val step = steps.getOrNull(i)
+                val next = steps.getOrNull(i + 1)
+                val fromStart = if (i > 0) step?.distanceFromPrevStepMeters else null
+                val toStep = if (i > 0) fromStart else info.distanceToCurrentStepMeters
                 val frame = step?.let {
                     GoogleTurns.frame(it.maneuver, it.roundaboutTurnNumber, it.simpleRoadName ?: it.fullRoadName, it.fullInstructionText,
-                        info.distanceToCurrentStepMeters, info.timeToDestinationSeconds, info.distanceToDestinationMeters)
+                        toStep, info.timeToDestinationSeconds, info.distanceToDestinationMeters,
+                        nextManeuver = next?.maneuver, nextExit = next?.roundaboutTurnNumber, nextGapM = next?.distanceFromPrevStepMeters)
                 }
                 // Guidance ended outside the app (Google's own notification, a missed arrival): end the ride here too.
                 if (info.navState == NavState.STOPPED) { if (Live.googleRide.value) stop() }
-                else DashService.instance?.onGoogleNav(frame, info.navState == NavState.REROUTING) ?: restart()
+                else DashService.instance?.onGoogleNav(frame, info.navState == NavState.REROUTING,
+                    toStep, step?.stepNumber, departing = fromStart != null) ?: restart()
             }.onFailure { Live.log("google feed error: $it") }
             true
         })

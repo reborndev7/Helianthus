@@ -26,7 +26,9 @@ import dev.ktmdash.ble.BccuProtocol
 import dev.ktmdash.ble.BccuProtocol.HandlebarButton
 import dev.ktmdash.nav.Guide
 import dev.ktmdash.nav.LatLon
+import dev.ktmdash.nav.Route
 import dev.ktmdash.nav.Router
+import dev.ktmdash.nav.Turn
 import dev.ktmdash.search.Navigate
 import kotlinx.coroutines.withContext
 import dev.ktmdash.ble.BccuProtocol.TurnIcon
@@ -176,26 +178,88 @@ class DashService : Service() {
 
     /** Guidance update from Maps; null when guidance ended. Ignored while the app routes. */
     fun onNav(frame: DashFrame?) {
-        if (guide == null && !Live.googleRide.value) setNav(frame)
+        if (guide == null && !Live.googleRide.value) setNav(frame, null)
     }
 
     private var rerouting = false
 
-    /** Google Navigation's turn feed, about once a second; null for no current step, or the ride ended. */
-    fun onGoogleNav(frame: DashFrame?, rerouting: Boolean) {
+    // Google announces junctions only. Its route line, followed with our own GPS, adds the bends in between.
+    private var googleGuide: Guide? = null
+    private var googleLine: Job? = null
+    private var googleFixAt = 0L
+    private var googleFrame: DashFrame? = null
+    private var googleM: Double? = null
+    private var googleAt = 0L
+    private var googleStep: Int? = null
+    private var googleTurn: Turn? = null
+    private var googlePrev: Turn? = null
+    /** Google still counts us as at the start: the turn distance comes from our own position on its line. */
+    private var googleDeparting = false
+
+    /** A new route, or the ride ended: distances along the old line mean nothing now. */
+    fun onGoogleRouteChanged() {
+        googleLine?.cancel(); googleLine = null
+        googleGuide = null; googleTurn = null; googlePrev = null
+    }
+
+    /** Position along Google's line, only while our own fixes are fresh. */
+    private fun googlePos() = googleGuide?.pos?.takeIf { now() - googleFixAt < MAX_AGE_MS }
+
+    private fun showGoogle() {
+        val f = googleFrame ?: return
+        val pos = googlePos()
+        val bend = if (pos == null) null else googleTurn?.let { googleGuide?.bendBefore(it, googlePrev) }
+        val turn = googleTurn
+        if (pos != null && bend == null && googleDeparting && turn != null) setNav(f, (turn.atM - pos).coerceAtLeast(0.0), googleFixAt)
+        else if (pos == null || bend == null) setNav(f, googleM, googleAt)
+        else setNav(f.copy(icon = bend.icon, info = bend.words, road = bend.road), bend.atM - pos, googleFixAt)
+    }
+
+    /**
+     * Google Navigation's turn feed, about once a second; null for no current step, or the ride ended.
+     * [toTurnM] and [step] are the distance to the step shown and its number on the route;
+     * while [departing], the distance is from the start of the route, not from the rider.
+     */
+    fun onGoogleNav(frame: DashFrame?, rerouting: Boolean, toTurnM: Int? = null, step: Int? = null, departing: Boolean = false) {
         // A feed message still queued after the ride ended must not put its arrow back.
         if (frame != null && !Live.googleRide.value) return
         if (rerouting && !this.rerouting) banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
         this.rerouting = rerouting
         // During a ride a message without a step (rerouting, starting) keeps the arrow that is up;
         // null clears only once the ride ended.
-        if (frame != null) setNav(frame) else if (!Live.googleRide.value && nav != null) setNav(null)
+        if (frame == null) {
+            if (Live.googleRide.value) return
+            onGoogleRouteChanged(); googleFrame = null; googleStep = null
+            if (nav != null) setNav(null, null)
+            return
+        }
+        if (googleGuide == null && googleLine?.isActive != true) {
+            val pts = dev.ktmdash.nav.GoogleNav.routePoints()
+            if (pts.size >= 2) googleLine = scope.launch {
+                // A long route has thousands of points; off the main thread.
+                googleGuide = withContext(Dispatchers.Default) { Guide(Route(pts, emptyList(), 0.0, 0.0)) }
+            }
+        }
+        if (step != googleStep) { googleStep = step; googlePrev = googleTurn; googleTurn = null }
+        googleFrame = frame
+        googleDeparting = departing
+        googleAt = now()
+        googleM = toTurnM?.let { if (departing) it.toDouble() else (it - speedMps * GOOGLE_LAG_MS / 1000).coerceAtLeast(0.0) }
+        val pos = googlePos(); val m = googleM
+        if (departing) googleTurn = m?.let { Turn(it, frame.icon) }
+        else if (pos != null && m != null) googleTurn = Turn(pos + speedMps * (now() - googleFixAt) / 1000 + m, frame.icon)
+        showGoogle()
     }
 
     fun onArrived() = banner("Arrived", now() + prefs.bannerSeconds * 1000L, BccuProtocol.NotificationIcon.TARGET_REACHED)
 
-    private fun setNav(frame: DashFrame?) {
-        nav = frame
+    /** Distance to the turn on [nav] as measured at [navAt]; null when the source gives only text. */
+    private var navM: Double? = null
+    private var navAt = 0L
+    private var speedMps = 0.0
+
+    private fun setNav(frame: DashFrame?, toTurnM: Double?, at: Long = now()) {
+        nav = frame; navM = toTurnM; navAt = at
         Live.navigating.value = frame != null
         if (symbolTest == null) show(frame?.let(::guided) ?: idleFrame())
     }
@@ -226,6 +290,8 @@ class DashService : Service() {
     private var dest: LatLon? = null
     private var routing: Job? = null
     private var lastRouteAt = 0L
+    /** When [Live.here] was last fixed; it outlives a ride, so it can be an old place. */
+    private var hereAt = 0L
     private val router by lazy {
         Router(BuildConfig.GOOGLE_PLACES_KEY, Navigate::http).also { it.androidHeaders = Navigate.androidHeaders(this) }
     }
@@ -238,6 +304,8 @@ class DashService : Service() {
         if (!quiet) Live.routeNote.value = "Finding a route"
         routing = scope.launch {
             val from = Live.here.value ?: lastKnown()
+            // Starting from an old position: the first real fixes may reroute at once, without the usual wait.
+            if (now() - hereAt > STALE_FIX_MS) lastRouteAt = now() - REROUTE_MS
             val r = from?.let { withContext(Dispatchers.IO) { router.route(it, to, prefs.twoWheeler, prefs.leftHandRoundabouts, prefs.avoid) } }
             if (dest != to) return@launch // ended meanwhile
             if (r == null) {
@@ -247,7 +315,9 @@ class DashService : Service() {
                 return@launch
             }
             Live.routeNote.value = null
-            guide = Guide(r)
+            val g = withContext(Dispatchers.Default) { Guide(r) }
+            if (dest != to) return@launch
+            guide = g
             Live.route.value = r
             from?.let(::follow)
         }
@@ -257,12 +327,14 @@ class DashService : Service() {
         routing?.cancel()
         guide = null; dest = null
         Live.route.value = null; Live.guide.value = null
-        setNav(null)
+        setNav(null, null)
     }
 
-    private fun follow(here: LatLon) {
+    /** [aheadM]: metres ridden since the fix was taken. */
+    private fun follow(here: LatLon, aheadM: Double = 0.0) {
+        if (Live.googleRide.value) googleGuide?.let { it.update(here, aheadM = aheadM); googleFixAt = now(); showGoogle() }
         val g = guide ?: return
-        val s = g.update(here)
+        val s = g.update(here, aheadM = aheadM)
         Live.guide.value = s
         when {
             s.arrived -> { endRoute(); onArrived() }
@@ -270,7 +342,7 @@ class DashService : Service() {
                 banner("Rerouting", now() + 4_000, BccuProtocol.NotificationIcon.NOTIFICATION_REROUTING)
                 dest?.let { route(it) }
             }
-            else -> setNav(s.frame)
+            else -> setNav(s.frame, s.shownM)
         }
     }
 
@@ -282,7 +354,9 @@ class DashService : Service() {
     }.getOrNull()
 
     private fun guided(f: DashFrame) = DashText.guided(
-        f, prefs.navLayout, track, prefs.latinOnly,
+        // Between updates the distance keeps counting down at the speed ridden.
+        navM?.let { f.copy(distance = Guide.distance((it - speedMps * (now() - navAt).coerceIn(0, MAX_AGE_MS) / 1000).coerceAtLeast(0.0))) } ?: f,
+        prefs.navLayout, track, prefs.latinOnly,
         DashText.Phone(battery(), Live.unread.value, Calendar.getInstance().let { "%d:%02d".format(it.get(Calendar.HOUR_OF_DAY), it.get(Calendar.MINUTE)) },
             guide?.route?.trafficDelayS, Live.speedKmh.value),
         prefs.navDim, prefs.navCustom, now() / 1000,
@@ -401,7 +475,7 @@ class DashService : Service() {
         if (want == gpsOn) return
         val lm = getSystemService(LocationManager::class.java)
         if (want) lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, gpsListener, mainLooper)
-        else { lm.removeUpdates(gpsListener); lastFix = null; Live.speedKmh.value = 0 }
+        else { lm.removeUpdates(gpsListener); lastFix = null; Live.speedKmh.value = 0; speedMps = 0.0 }
         gpsOn = want
         Live.log(if (want) "gps on" else "gps off")
     }
@@ -426,6 +500,7 @@ class DashService : Service() {
     // Trip counts only good fixes while moving, so GPS jitter at a standstill adds nothing.
     private val gpsListener = LocationListener { loc ->
         Live.speedKmh.value = (loc.speed * 3.6f).toInt()
+        speedMps = loc.speed.toDouble()
         val prev = lastFix
         if (loc.accuracy <= 25f && loc.speed > 1.5f) {
             if (prev != null) tripMeters += prev.distanceTo(loc)
@@ -434,7 +509,12 @@ class DashService : Service() {
         Live.tripKm.value = (tripMeters / 1000).toInt()
         val here = LatLon(loc.latitude, loc.longitude)
         Live.here.value = here
-        if (loc.accuracy <= 50f) runCatching { follow(here) }.onFailure { Live.log("guide error: $it") }
+        hereAt = now()
+        if (loc.accuracy <= 50f) {
+            // The fix is already a little old here, and the dash needs a moment to draw.
+            val ageMs = ((SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000).coerceIn(0, MAX_AGE_MS) + DRAW_LAG_MS
+            runCatching { follow(here, speedMps * ageMs / 1000) }.onFailure { Live.log("guide error: $it") }
+        }
     }
 
     // ---- symbol test (Pairing screen): every arrow, 1.2 s each ----
@@ -501,6 +581,13 @@ class DashService : Service() {
         const val ACTION_ROUTE_END = "dev.ktmdash.ROUTE_END"
         const val EXTRA_LAT = "lat"
         const val EXTRA_LON = "lon"
+        /** Sealing, sending and drawing one dash update. Estimates; raise if turns still show late on the bike. */
+        const val DRAW_LAG_MS = 300L
+        /** How old Google's distance is by the time the dash draws it: its fix, its feed, our sending. */
+        const val GOOGLE_LAG_MS = 1_000L
+        /** Never count down further than this on an old position (a tunnel, GPS lost). */
+        const val MAX_AGE_MS = 3_000L
+        const val STALE_FIX_MS = 10_000L
         const val REROUTE_MS = 15_000L
         const val TRAFFIC_REFRESH_MS = 5 * 60_000L
         /** Without the bike (and no ride), the service stops after this long. */

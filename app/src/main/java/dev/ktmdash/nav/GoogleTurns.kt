@@ -60,15 +60,21 @@ object GoogleTurns {
         }
     }
 
+    /** Which of the steps ahead to show: the current one, or the first turn while still setting off. */
+    fun shownStep(maneuvers: List<Int>): Int = if (maneuvers.size > 1 && maneuvers[0] == M.DEPART) 1 else 0
+
     /** The centre panel for one feed update; null without a current step. */
     fun frame(
         maneuver: Int, roundaboutExit: Int?, road: String?, instruction: String?,
         toStepM: Int?, toDestS: Int?, toDestM: Int?, nowMs: Long = System.currentTimeMillis(),
+        nextManeuver: Int? = null, nextExit: Int? = null, nextGapM: Int? = null,
     ): DashFrame {
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs + (toDestS ?: 0) * 1000L }
         return DashFrame(
             icon = icon(maneuver, roundaboutExit),
             distance = toStepM?.let { Guide.distance(it.toDouble()) }.orEmpty(),
+            info = if (nextManeuver == null || nextGapM == null) "" else
+                NavParse.chain(icon(maneuver, roundaboutExit), icon(nextManeuver, nextExit), nextGapM.toDouble()).orEmpty(),
             road = (road?.ifBlank { null } ?: instruction.orEmpty()).take(32),
             eta = if (toDestS == null) "" else "%d:%02d".format(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE)),
             remaining = toDestM?.let { Guide.distance(it.toDouble()) }.orEmpty(),

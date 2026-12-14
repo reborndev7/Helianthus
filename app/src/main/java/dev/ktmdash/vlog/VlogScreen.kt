@@ -37,12 +37,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.ktmdash.ui.C
 import dev.ktmdash.ui.OrangeButton
 import dev.ktmdash.ui.T
@@ -67,21 +69,30 @@ fun VlogScreen() {
         return
     }
 
-    val cam = remember { VlogCamera(ctx) }
-    DisposableEffect(Unit) { onDispose { cam.release() } }
+    val cam = remember { VlogCamera.get(ctx) }
+    // Locking the phone or leaving this screen frees the camera, unless a take is running: that goes on.
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_START) cam.show() else if (e == Lifecycle.Event.ON_STOP) cam.hide()
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs); cam.hide() }
+    }
     val recording by cam.recording.collectAsState()
     val problem by cam.problem.collectAsState()
     val zoom by cam.zoom.collectAsState()
     var front by remember { mutableStateOf(cam.isFront) }
-    var stabilize by remember { mutableStateOf(true) }
-    var helmet by remember { mutableStateOf(cam.helmetAvailable()) }
+    var stabilize by remember { mutableStateOf(cam.stabilize) }
+    var helmet by remember { mutableStateOf(if (cam.recording.value) cam.helmetMic else cam.helmetAvailable()) }
     var seconds by remember { mutableStateOf(0) }
-    LaunchedEffect(recording) { seconds = 0; while (recording) { delay(1_000); seconds++ } }
+    LaunchedEffect(recording) { while (recording) { seconds = ((System.currentTimeMillis() - cam.startedAt) / 1000).toInt(); delay(1_000) } }
     // A helmet can join or drop while the screen is open.
     LaunchedEffect(recording) { while (!recording) { if (!cam.helmetAvailable()) helmet = false; delay(2_000) } }
-    // Keep the screen on while recording.
-    val host = LocalView.current
-    DisposableEffect(recording) { host.keepScreenOn = recording; onDispose { host.keepScreenOn = false } }
+    val photos by cam.photos.collectAsState()
+    var photoNote by remember { mutableStateOf(false) }
+    val photosBefore = remember { cam.photos.value }
+    LaunchedEffect(photos) { if (photos > photosBefore) { photoNote = true; delay(1_500); photoNote = false } }
 
     Column(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 108.dp)) {
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -89,9 +100,10 @@ fun VlogScreen() {
                 factory = { c ->
                     TextureView(c).apply {
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                            override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) = cam.open(t)
+                            // The camera writes to its own texture, which outlives this view.
+                            override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) = setSurfaceTexture(cam.texture)
                             override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = Unit
-                            override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean { cam.close(); return true }
+                            override fun onSurfaceTextureDestroyed(t: SurfaceTexture) = t !== cam.texture
                             override fun onSurfaceTextureUpdated(t: SurfaceTexture) = Unit
                         }
                     }
@@ -106,6 +118,16 @@ fun VlogScreen() {
             })
             Text("%.1fx".format(zoom), style = T.Body.copy(color = Color.White, fontSize = 13.sp),
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(12.dp).size(64.dp).clip(CircleShape)
+                    .background(Color(0x99000000)).border(3.dp, Color.White, CircleShape)
+                    .liquidPress(corner = 32.dp) { cam.problem.value = null; cam.photo() }
+                    .semantics { contentDescription = "Take a photo" },
+                contentAlignment = Alignment.Center,
+            ) { Text("Photo", style = T.Body.copy(color = Color.White, fontSize = 14.sp)) }
+            if (photoNote) Text("Photo saved", style = T.Body.copy(color = Color.White, fontSize = 13.sp),
+                modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
                     .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
             if (recording) Text("● %d:%02d".format(seconds / 60, seconds % 60),
                 style = T.Body.copy(color = Color.White, fontSize = 15.sp),
@@ -145,7 +167,7 @@ fun VlogScreen() {
             }
         }
         Text(if (helmet && cam.helmetAvailable()) "Helmet sound comes over the call link: clear speech, phone-call quality. Music in the helmet pauses while recording."
-            else "Videos save to Movies/Helianthus.",
+            else "You can lock the phone: recording goes on until you stop it. Videos save to Movies/Helianthus, photos to Pictures/Helianthus.",
             style = T.Sub.copy(color = C.Faint, lineHeight = 17.sp), modifier = Modifier.padding(top = 8.dp))
     }
 }

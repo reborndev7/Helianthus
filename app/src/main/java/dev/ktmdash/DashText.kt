@@ -295,9 +295,10 @@ object DashText {
             NavItem.ROAD -> f.road
             NavItem.ETA -> f.eta
             NavItem.REMAINING -> f.remaining
-            NavItem.MANEUVER -> f.icon?.let(NavParse::label).orEmpty()
+            // A frame may bring its own words: a bend, or two turns close together.
+            NavItem.MANEUVER -> f.info.ifEmpty { f.icon?.let(NavParse::label).orEmpty() }
             // Traffic needs an in-app route with Google; Maps guidance doesn't say, so the turn shows.
-            NavItem.TRAFFIC -> traffic(phone.trafficDelayS) ?: f.icon?.let(NavParse::label).orEmpty()
+            NavItem.TRAFFIC -> traffic(phone.trafficDelayS) ?: f.info.ifEmpty { f.icon?.let(NavParse::label).orEmpty() }
             NavItem.MUSIC -> sanitize(track.orEmpty(), latinOnly)
             NavItem.BATTERY -> phone.batteryPct?.let { "Phone $it%".takeIf { s -> s.length <= slot.max } ?: "$it%" }.orEmpty()
             NavItem.MESSAGES -> unread(phone.unread, slot.max)

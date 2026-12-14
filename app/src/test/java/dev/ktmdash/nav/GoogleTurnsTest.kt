@@ -32,4 +32,11 @@ class GoogleTurnsTest {
         assertEquals("12 km", f.remaining)
         assertEquals(32, f.road.length) // no road name: the instruction, cut to the slot
     }
+
+    @Test fun settingOffShowsTheFirstTurn() {
+        assertEquals(1, GoogleTurns.shownStep(listOf(M.DEPART, M.TURN_LEFT, M.TURN_RIGHT)))
+        assertEquals(0, GoogleTurns.shownStep(listOf(M.TURN_LEFT, M.TURN_RIGHT)))
+        assertEquals(0, GoogleTurns.shownStep(listOf(M.DEPART))) // nothing after it: the start arrow stays
+        assertEquals(0, GoogleTurns.shownStep(emptyList()))
+    }
 }
